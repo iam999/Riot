@@ -25,10 +25,10 @@ local CONFIG = {
 	-- Default folder for the Items tab 3D viewer/ESP
 	ItemsFolder = "Items",
 	-- Link copied by the "Copy Games List Link" button in Verified Games
-	GamesListUrl = "https://www.roblox.com/users/1/profile#!/creations",
+	GamesListUrl = "https://github.com/iam999/Riot",
 	-- Optional list of verified games to display in the Verified Games tab
 	VerifiedGames = {
-		{ name = "Main Game", owner = "BigSigma42" },
+		{ name = "Check The List ^^", owner = "BigSigma42" },
 	},
 }
 
