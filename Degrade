@@ -1,0 +1,2664 @@
+-- RIOT: Degrade Edition (LocalScript) - put in StarterPlayer > StarterPlayerScripts
+-- Modular, all-black & dark-grey admin/utility hub with collapsible Degrade sections,
+-- per-item-name colorized ESP, 3D Viewer & Spectate popup with out-of-render warning, and missing-folder red console.
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+local LocalizationService = game:GetService("LocalizationService")
+local GroupService = game:GetService("GroupService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local MarketplaceService = game:GetService("MarketplaceService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+---------------------------------------------------------------- 1. THEME & CONFIG
+local CONFIG = {
+	Title = "RIOT",
+	Subtitle = "DEGRADE EDITION",
+	Width = 610,
+	Height = 415,
+	ToggleHideKey = { [Enum.KeyCode.Equals] = true, [Enum.KeyCode.Plus] = true, [Enum.KeyCode.KeypadPlus] = true },
+	RequiredFolders = { "Boats", "Animals", "Bushes", "Deployables", "Rocks", "WorldLoot", "Scientists" },
+	ItemsFolder = "WorldLoot",
+	GamesListUrl = "https://github.com/iam999/Riot",
+	VerifiedGames = {
+		{ name = "Degrade", owner = "BigSigma42" },
+	},
+}
+
+local THEME = {
+	BG = Color3.fromRGB(10, 10, 12),
+	SIDEBAR = Color3.fromRGB(14, 14, 17),
+	SURFACE = Color3.fromRGB(20, 20, 24),
+	SURFACE_HOVER = Color3.fromRGB(29, 29, 35),
+	SURFACE_PRESS = Color3.fromRGB(38, 38, 46),
+	BORDER = Color3.fromRGB(44, 44, 52),
+	BORDER_BRIGHT = Color3.fromRGB(82, 82, 94),
+	TEXT = Color3.fromRGB(238, 238, 242),
+	MUTED = Color3.fromRGB(135, 135, 145),
+	ACCENT = Color3.fromRGB(228, 228, 235),
+	PILL_OFF = Color3.fromRGB(36, 36, 42),
+	PILL_ON = Color3.fromRGB(220, 220, 228),
+	GREEN = Color3.fromRGB(95, 220, 140),
+	RED = Color3.fromRGB(235, 95, 105),
+	AMBER = Color3.fromRGB(240, 190, 85),
+}
+
+local DetectedGame = { name = "Degrade", matchedKeyword = "degrade", source = "GitHub Repo" }
+task.spawn(function()
+	local ok, info = pcall(function() return MarketplaceService:GetProductInfo(game.PlaceId) end)
+	if ok and info and info.Name then DetectedGame.name = info.Name end
+end)
+
+---------------------------------------------------------------- 2. UI & ANIMATION HELPERS
+local UI = {}
+
+function UI.make(className, props, parent)
+	local obj = Instance.new(className)
+	for k, v in pairs(props) do obj[k] = v end
+	obj.Parent = parent
+	return obj
+end
+
+function UI.round(obj, radius)
+	UI.make("UICorner", { CornerRadius = UDim.new(0, radius or 8) }, obj)
+	return obj
+end
+
+function UI.stroke(obj, color, thickness, transparency)
+	return UI.make("UIStroke", {
+		Color = color or THEME.BORDER,
+		Thickness = thickness or 1,
+		Transparency = transparency or 0.25,
+	}, obj)
+end
+
+function UI.tween(obj, duration, goal, style, dir)
+	local t = TweenService:Create(
+		obj,
+		TweenInfo.new(duration, style or Enum.EasingStyle.Quint, dir or Enum.EasingDirection.Out),
+		goal
+	)
+	t:Play()
+	return t
+end
+
+function UI.label(text, props, parent)
+	props.Text = text
+	props.BackgroundTransparency = props.BackgroundTransparency ~= nil and props.BackgroundTransparency or 1
+	props.Font = props.Font or Enum.Font.GothamMedium
+	props.TextSize = props.TextSize or 13
+	props.TextColor3 = props.TextColor3 or THEME.TEXT
+	props.TextXAlignment = props.TextXAlignment or Enum.TextXAlignment.Left
+	return UI.make("TextLabel", props, parent)
+end
+
+function UI.animateButton(btn, normalBg, hoverBg, pressBg, strokeObj)
+	local btnScale = btn:FindFirstChildOfClass("UIScale") or UI.make("UIScale", { Scale = 1 }, btn)
+	local hovering = false
+
+	btn.MouseEnter:Connect(function()
+		hovering = true
+		UI.tween(btn, 0.14, { BackgroundColor3 = hoverBg or THEME.SURFACE_HOVER })
+		if strokeObj then UI.tween(strokeObj, 0.14, { Color = THEME.BORDER_BRIGHT, Transparency = 0.1 }) end
+	end)
+	btn.MouseLeave:Connect(function()
+		hovering = false
+		UI.tween(btn, 0.16, { BackgroundColor3 = normalBg or THEME.SURFACE })
+		UI.tween(btnScale, 0.16, { Scale = 1 }, Enum.EasingStyle.Back)
+		if strokeObj then UI.tween(strokeObj, 0.16, { Color = THEME.BORDER, Transparency = 0.25 }) end
+	end)
+	btn.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			UI.tween(btnScale, 0.08, { Scale = 0.96 }, Enum.EasingStyle.Quad)
+			UI.tween(btn, 0.08, { BackgroundColor3 = pressBg or THEME.SURFACE_PRESS })
+		end
+	end)
+	btn.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			UI.tween(btnScale, 0.2, { Scale = 1 }, Enum.EasingStyle.Back)
+			UI.tween(btn, 0.16, { BackgroundColor3 = hovering and (hoverBg or THEME.SURFACE_HOVER) or (normalBg or THEME.SURFACE) })
+		end
+	end)
+end
+
+function UI.attachDrag(handle, targetFrame)
+	local dragging, dragStart, startPos
+	local function isPress(input)
+		return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
+	end
+	handle.InputBegan:Connect(function(input)
+		if isPress(input) then dragging, dragStart, startPos = true, input.Position, targetFrame.Position end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local d = input.Position - dragStart
+			targetFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if isPress(input) then dragging = false end
+	end)
+end
+
+---------------------------------------------------------------- 3. SHARED UTILITIES & 3D CLONING
+local Utils = {}
+
+function Utils.colorForName(name)
+	local str = tostring(name or "Item")
+	local hash = 0
+	for i = 1, #str do
+		hash = (hash * 37 + string.byte(str, i)) % 360
+	end
+	return Color3.fromHSV(hash / 360, 0.78, 0.96)
+end
+
+function Utils.getToolsInModel(model)
+	if not model then return {} end
+	local tools = {}
+	for _, desc in ipairs(model:GetDescendants()) do
+		if desc:IsA("Tool") then
+			table.insert(tools, desc.Name)
+		end
+	end
+	return tools
+end
+
+function Utils.findAnchor(item)
+	if not item then return nil end
+	if item:IsA("BasePart") then return item end
+	if item:IsA("Model") then
+		local head = item:FindFirstChild("Head")
+		if head and head:IsA("BasePart") then return head end
+		if item.PrimaryPart then return item.PrimaryPart end
+	end
+	return item:FindFirstChildWhichIsA("BasePart", true)
+end
+
+function Utils.cloneForViewport(item)
+	if not item or not item.Parent then return nil, nil end
+	if not Utils.findAnchor(item) then return nil, nil end
+
+	local savedArchivable = {}
+	local function unlock(inst)
+		if inst:IsA("Model") or inst:IsA("BasePart") or inst:IsA("Accessory") or inst:IsA("Humanoid") then
+			savedArchivable[inst] = inst.Archivable
+			inst.Archivable = true
+		end
+	end
+	unlock(item)
+	for _, desc in ipairs(item:GetDescendants()) do unlock(desc) end
+
+	local ok, cloned = pcall(function() return item:Clone() end)
+	for inst, prev in pairs(savedArchivable) do
+		if inst and inst.Parent then inst.Archivable = prev end
+	end
+	if not ok or not cloned then return nil, nil end
+
+	local hasParts = cloned:IsA("BasePart")
+	for _, desc in ipairs(cloned:GetDescendants()) do
+		if desc:IsA("Script") or desc:IsA("LocalScript") or desc:IsA("Sound")
+			or desc:IsA("ParticleEmitter") or desc:IsA("BillboardGui")
+			or desc:IsA("Highlight") or desc:IsA("ForceField") then
+			desc:Destroy()
+		elseif desc:IsA("Humanoid") then
+			desc.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+			desc.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+		elseif desc:IsA("BasePart") then
+			hasParts = true
+			desc.Anchored = true
+			desc.CanCollide = false
+		end
+	end
+	if not hasParts then
+		cloned:Destroy()
+		return nil, nil
+	end
+
+	if cloned:IsA("BasePart") then
+		cloned.Anchored = true
+		cloned.CanCollide = false
+	end
+
+	local size
+	if cloned:IsA("Model") then
+		local cf, boxSize = cloned:GetBoundingBox()
+		size = boxSize
+		if not size or size.Magnitude <= 0.01 then
+			cloned:Destroy()
+			return nil, nil
+		end
+		local pivot = cloned:GetPivot()
+		local offset = pivot.Position - cf.Position
+		local rotOnly = pivot - pivot.Position
+		cloned:PivotTo(CFrame.new(offset) * rotOnly)
+	elseif cloned:IsA("BasePart") then
+		cloned.CFrame = CFrame.new()
+		size = cloned.Size
+	end
+
+	return cloned, size
+end
+
+function Utils.cameraDistance(size, fovDeg)
+	if not size or size.Magnitude <= 0.01 then return 5 end
+	local maxDim = math.max(size.X, size.Y, size.Z, 1)
+	local halfFov = math.rad((fovDeg or 50) * 0.5)
+	return math.max((maxDim * 0.5) / math.tan(halfFov) * 1.45, 3.2)
+end
+
+function Utils.copyText(text, fallbackBox)
+	local clipFn = (typeof(setclipboard) == "function" and setclipboard)
+		or (typeof(toclipboard) == "function" and toclipboard)
+	if clipFn then
+		local ok = pcall(clipFn, text)
+		if ok then return true end
+	end
+	if fallbackBox then
+		fallbackBox.Text = text
+		fallbackBox:CaptureFocus()
+		fallbackBox.SelectionStart = 1
+		fallbackBox.CursorPosition = #text + 1
+	end
+	return false
+end
+
+---------------------------------------------------------------- 4. CORE FEATURE SYSTEMS
+local State = {
+	preview3DEnabled = true,
+	playerEspOn = false,
+	whitelist = {},
+	stats = {},
+	binds = {},
+	listeningBind = nil,
+	spectateTarget = nil,
+	toggleMenuKey = Enum.KeyCode.Equals,
+	customCursorOn = false,
+	cursorStyle = "Small Dot",
+	cursorColor = Color3.fromRGB(238, 238, 242),
+	nodeViewAllowed = true,
+	degradeHiddenGroups = {
+		Loot = {},
+		Deployables = {},
+		Nodes = {},
+		Animals = {},
+		Boats = {},
+	},
+}
+
+local Views = { list = {} }
+do
+	local function removeTag(view, item)
+		local tag = view.tags[item]
+		if not tag then return end
+		if tag.highlight then tag.highlight:Destroy() end
+		if tag.billboard then tag.billboard:Destroy() end
+		view.tags[item] = nil
+	end
+
+	local function addTag(view, item, displayName)
+		local anchor = Utils.findAnchor(item)
+		if not anchor then return nil end
+		local target = (item:IsA("Model") or item:IsA("BasePart")) and item or anchor
+		local tagColor = view.useNameColor and Utils.colorForName(displayName or item.Name) or view.color
+
+		local h = Instance.new("Highlight")
+		h.Name = "RiotHighlight"
+		h.FillColor, h.OutlineColor = tagColor, tagColor
+		h.FillTransparency = 0.52
+		h.Adornee = target
+		h.Parent = target
+		local tag = { highlight = h, anchor = anchor }
+
+		if view.showName then
+			local bb = Instance.new("BillboardGui")
+			bb.Name = "RiotTag"
+			bb.Size = UDim2.fromOffset(240, 22)
+			bb.StudsOffsetWorldSpace = Vector3.new(0, 2.5, 0)
+			bb.AlwaysOnTop = true
+			bb.Adornee = anchor
+
+			local txt = Instance.new("TextLabel")
+			txt.Size = UDim2.fromScale(1, 1)
+			txt.BackgroundTransparency = 1
+			txt.Font = Enum.Font.GothamBold
+			txt.TextSize = 12
+			txt.TextColor3 = tagColor
+			txt.TextStrokeTransparency = 0.3
+			txt.Parent = bb
+
+			bb.Parent = anchor
+			tag.billboard, tag.text = bb, txt
+		end
+
+		view.tags[item] = tag
+		return tag
+	end
+
+	function Views.update(view)
+		local canRun = view.on and (not view.isEnabled or view.isEnabled())
+		local targets = canRun and view.getTargets() or {}
+		for item, tag in pairs(view.tags) do
+			local broken = not tag.highlight.Parent
+				or (tag.billboard and not tag.billboard.Parent)
+				or (tag.anchor ~= item and not tag.anchor:IsDescendantOf(item))
+			if targets[item] == nil or broken then removeTag(view, item) end
+		end
+		local origin = player.Character and player.Character:GetPivot().Position or workspace.CurrentCamera.CFrame.Position
+		for item, name in pairs(targets) do
+			local tag = view.tags[item] or addTag(view, item, name)
+			if tag and tag.text then
+				if view.showDistance then
+					tag.text.Text = string.format("%s [%dm]", name, math.floor((tag.anchor.Position - origin).Magnitude))
+				else
+					tag.text.Text = name
+				end
+			end
+		end
+	end
+
+	function Views.create(cfg)
+		cfg.on, cfg.tags = false, {}
+		table.insert(Views.list, cfg)
+		return function(forceState)
+			if cfg.isEnabled and not cfg.isEnabled() then
+				cfg.on = false
+				Views.update(cfg)
+				return false
+			end
+			cfg.on = (forceState ~= nil) and forceState or (not cfg.on)
+			Views.update(cfg)
+			return cfg.on
+		end, cfg
+	end
+
+	task.spawn(function()
+		while true do
+			for _, v in ipairs(Views.list) do
+				if v.on then Views.update(v) end
+			end
+			task.wait(0.25)
+		end
+	end)
+end
+
+local spectateCamSaved
+local function enableSpectateCameraFreedom()
+	if not spectateCamSaved then
+		spectateCamSaved = {
+			mode = player.CameraMode,
+			minZoom = player.CameraMinZoomDistance,
+			maxZoom = player.CameraMaxZoomDistance,
+			occlusion = player.DevCameraOcclusionMode,
+		}
+	end
+	player.CameraMode = Enum.CameraMode.Classic
+	player.CameraMinZoomDistance = 0.5
+	player.CameraMaxZoomDistance = math.max(player.CameraMaxZoomDistance, 120)
+	player.DevCameraOcclusionMode = Enum.DevCameraOcclusionMode.Invisicam
+end
+
+local function restoreSpectateCameraFreedom()
+	if not spectateCamSaved then return end
+	player.DevCameraOcclusionMode = spectateCamSaved.occlusion
+	player.CameraMaxZoomDistance = spectateCamSaved.maxZoom
+	player.CameraMinZoomDistance = spectateCamSaved.minZoom
+	player.CameraMode = spectateCamSaved.mode
+	spectateCamSaved = nil
+end
+
+local function resetCameraToSelf()
+	State.spectateTarget = nil
+	restoreSpectateCameraFreedom()
+	local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+	if hum then workspace.CurrentCamera.CameraSubject = hum end
+end
+
+RunService.RenderStepped:Connect(function()
+	local subj = State.spectateTarget
+	if not subj then
+		restoreSpectateCameraFreedom()
+		return
+	end
+	if typeof(subj) == "Instance" and subj:IsA("Player") then
+		enableSpectateCameraFreedom()
+		local hum = subj.Character and subj.Character:FindFirstChildOfClass("Humanoid")
+		if hum then workspace.CurrentCamera.CameraSubject = hum end
+	elseif typeof(subj) == "Instance" and subj.Parent then
+		enableSpectateCameraFreedom()
+		local hum = subj:IsA("Model") and subj:FindFirstChildOfClass("Humanoid") or nil
+		local anchor = hum or Utils.findAnchor(subj)
+		if anchor then workspace.CurrentCamera.CameraSubject = anchor end
+	else
+		resetCameraToSelf()
+	end
+end)
+
+local function isWhitelisted(otherPlayer)
+	if not otherPlayer then return false end
+	return State.whitelist[string.lower(otherPlayer.Name)] == true
+		or State.whitelist[string.lower(otherPlayer.DisplayName)] == true
+end
+
+---------------------------------------------------------------- 5. WINDOW & NAVIGATION FRAMEWORK
+local gui = UI.make("ScreenGui", {
+	Name = "RIOTHub",
+	ResetOnSpawn = false,
+	IgnoreGuiInset = true,
+	DisplayOrder = 2147483647,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+}, playerGui)
+
+local Hub = {
+	pages = {},
+	tabs = {},
+	tabCount = 0,
+	currentPage = nil,
+	sizeChoice = 1,
+	isOpen = false,
+	hidden = false,
+	minimized = false,
+	order = 0,
+}
+
+local holder = UI.make("Frame", {
+	Size = UDim2.fromOffset(CONFIG.Width, CONFIG.Height),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5),
+	BackgroundTransparency = 1,
+}, gui)
+local winScale = UI.make("UIScale", { Scale = 0 }, holder)
+
+UI.round(UI.make("Frame", {
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0.5, 0, 0.5, 4),
+	Size = UDim2.new(1, 14, 1, 14),
+	BackgroundColor3 = Color3.new(0, 0, 0),
+	BackgroundTransparency = 0.55,
+	BorderSizePixel = 0,
+	ZIndex = 1,
+}, holder), 14)
+
+local window = UI.round(UI.make("Frame", {
+	Size = UDim2.fromScale(1, 1),
+	BackgroundColor3 = THEME.BG,
+	BorderSizePixel = 0,
+	Active = true,
+	ClipsDescendants = true,
+	ZIndex = 2,
+}, holder), 10)
+UI.stroke(window, THEME.BORDER, 1, 0.15)
+
+local sidebar = UI.make("Frame", {
+	Size = UDim2.new(0, 148, 1, 0),
+	BackgroundColor3 = THEME.SIDEBAR,
+	BorderSizePixel = 0,
+	ZIndex = 3,
+}, window)
+UI.make("Frame", {
+	Size = UDim2.new(0, 1, 1, 0),
+	Position = UDim2.new(1, -1, 0, 0),
+	BackgroundColor3 = THEME.BORDER,
+	BorderSizePixel = 0,
+	ZIndex = 4,
+}, sidebar)
+
+do
+	UI.label(CONFIG.Title, {
+		Size = UDim2.new(1, -24, 0, 24),
+		Position = UDim2.fromOffset(16, 14),
+		Font = Enum.Font.GothamBlack,
+		TextSize = 18,
+		TextColor3 = THEME.TEXT,
+		ZIndex = 4,
+	}, sidebar)
+	UI.label(CONFIG.Subtitle, {
+		Size = UDim2.new(1, -24, 0, 14),
+		Position = UDim2.fromOffset(16, 38),
+		Font = Enum.Font.GothamBold,
+		TextSize = 10,
+		TextColor3 = THEME.MUTED,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		ZIndex = 4,
+	}, sidebar)
+	UI.make("Frame", {
+		Size = UDim2.new(1, -28, 0, 1),
+		Position = UDim2.fromOffset(14, 58),
+		BackgroundColor3 = THEME.BORDER,
+		BorderSizePixel = 0,
+		ZIndex = 4,
+	}, sidebar)
+end
+
+local dragBar = UI.label("", { Size = UDim2.new(1, -90, 0, 48), Active = true, ZIndex = 4 }, window)
+UI.attachDrag(dragBar, holder)
+
+local header = UI.label("", {
+	Size = UDim2.new(1, -250, 0, 48),
+	Position = UDim2.fromOffset(166, 0),
+	Font = Enum.Font.GothamBold,
+	TextSize = 14,
+	TextColor3 = THEME.TEXT,
+	ZIndex = 4,
+}, window)
+
+do
+	function Hub.setOpen(open)
+		Hub.isOpen = open
+		local view = workspace.CurrentCamera.ViewportSize
+		local targetScale = math.min(1, (view.X - 30) / CONFIG.Width, (view.Y - 80) / CONFIG.Height) * Hub.sizeChoice
+		if open then
+			Hub.hidden = false
+			holder.Visible = true
+		else
+			Hub.hidden = true
+		end
+		UI.tween(winScale, open and 0.3 or 0.2, { Scale = open and targetScale or 0 },
+			open and Enum.EasingStyle.Back or Enum.EasingStyle.Quint,
+			open and Enum.EasingDirection.Out or Enum.EasingDirection.In)
+		if not open then
+			task.delay(0.2, function()
+				if not Hub.isOpen then
+					holder.Visible = false
+				end
+			end)
+		end
+	end
+
+	function Hub.setMinimized(val)
+		Hub.minimized = val
+		UI.tween(holder, 0.26, { Size = UDim2.fromOffset(CONFIG.Width, val and 48 or CONFIG.Height) })
+	end
+
+	local closeBtn = UI.round(UI.make("TextButton", {
+		Text = "×", Font = Enum.Font.GothamBold, TextSize = 18, TextColor3 = THEME.MUTED,
+		BackgroundColor3 = THEME.SURFACE, BackgroundTransparency = 1, AutoButtonColor = false,
+		Size = UDim2.fromOffset(28, 28), Position = UDim2.new(1, -38, 0, 10), ZIndex = 5,
+	}, window), 6)
+	closeBtn.MouseEnter:Connect(function() UI.tween(closeBtn, 0.14, { BackgroundTransparency = 0, TextColor3 = THEME.RED }) end)
+	closeBtn.MouseLeave:Connect(function() UI.tween(closeBtn, 0.14, { BackgroundTransparency = 1, TextColor3 = THEME.MUTED }) end)
+	closeBtn.Activated:Connect(function() Hub.setOpen(false) end)
+
+	local minBtn = UI.round(UI.make("TextButton", {
+		Text = "—", Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = THEME.MUTED,
+		BackgroundColor3 = THEME.SURFACE, BackgroundTransparency = 1, AutoButtonColor = false,
+		Size = UDim2.fromOffset(28, 28), Position = UDim2.new(1, -70, 0, 10), ZIndex = 5,
+	}, window), 6)
+	minBtn.MouseEnter:Connect(function() UI.tween(minBtn, 0.14, { BackgroundTransparency = 0, TextColor3 = THEME.TEXT }) end)
+	minBtn.MouseLeave:Connect(function() UI.tween(minBtn, 0.14, { BackgroundTransparency = 1, TextColor3 = THEME.MUTED }) end)
+	minBtn.Activated:Connect(function() Hub.setMinimized(not Hub.minimized) end)
+end
+
+function Hub.showPage(name)
+	Hub.currentPage = name
+	for n, page in pairs(Hub.pages) do
+		local on = (n == name)
+		page.Visible = on
+		local tab = Hub.tabs[n]
+		UI.tween(tab, 0.18, { BackgroundTransparency = on and 0 or 1, TextColor3 = on and THEME.TEXT or THEME.MUTED })
+		if on then
+			tab.Indicator.Visible = true
+			tab.Indicator.Size = UDim2.fromOffset(3, 0)
+			tab.Indicator.Position = UDim2.fromOffset(0, 16)
+			UI.tween(tab.Indicator, 0.22, { Size = UDim2.fromOffset(3, 18), Position = UDim2.fromOffset(0, 6) }, Enum.EasingStyle.Back)
+		else
+			tab.Indicator.Visible = false
+		end
+	end
+	header.Text = string.upper(name)
+	local activePage = Hub.pages[name]
+	activePage.Position = UDim2.fromOffset(176, 50)
+	UI.tween(activePage, 0.24, { Position = UDim2.fromOffset(158, 50) })
+end
+
+function Hub.addPage(name, bottomPinned)
+	local yPos = bottomPinned and (CONFIG.Height - 42) or (66 + Hub.tabCount * 34)
+	local tab = UI.round(UI.make("TextButton", {
+		Text = "   " .. name, Font = Enum.Font.GothamMedium, TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+		BackgroundColor3 = THEME.SURFACE, BackgroundTransparency = 1, TextColor3 = THEME.MUTED,
+		AutoButtonColor = false, Size = UDim2.fromOffset(128, 30), Position = UDim2.fromOffset(10, yPos), ZIndex = 4,
+	}, sidebar), 7)
+
+	UI.round(UI.make("Frame", {
+		Name = "Indicator", Size = UDim2.fromOffset(3, 18), Position = UDim2.fromOffset(0, 6),
+		BackgroundColor3 = THEME.ACCENT, BorderSizePixel = 0, Visible = false, ZIndex = 5,
+	}, tab), 2)
+
+	local tabScale = UI.make("UIScale", { Scale = 1 }, tab)
+	tab.MouseEnter:Connect(function()
+		if Hub.currentPage ~= name then UI.tween(tab, 0.14, { BackgroundTransparency = 0.5, TextColor3 = THEME.TEXT }) end
+	end)
+	tab.MouseLeave:Connect(function()
+		if Hub.currentPage ~= name then UI.tween(tab, 0.14, { BackgroundTransparency = 1, TextColor3 = THEME.MUTED }) end
+		UI.tween(tabScale, 0.16, { Scale = 1 }, Enum.EasingStyle.Back)
+	end)
+	tab.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			UI.tween(tabScale, 0.08, { Scale = 0.96 }, Enum.EasingStyle.Quad)
+		end
+	end)
+	tab.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			UI.tween(tabScale, 0.18, { Scale = 1 }, Enum.EasingStyle.Back)
+		end
+	end)
+
+	if not bottomPinned then Hub.tabCount += 1 end
+	Hub.tabs[name] = tab
+
+	local page = UI.make("ScrollingFrame", {
+		Size = UDim2.new(1, -168, 1, -58), Position = UDim2.fromOffset(158, 50),
+		BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
+		ScrollBarImageColor3 = THEME.BORDER_BRIGHT, AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		CanvasSize = UDim2.new(), Visible = false, ZIndex = 3,
+	}, window)
+	UI.make("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, page)
+	UI.make("UIPadding", { PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8) }, page)
+	Hub.pages[name] = page
+
+	tab.Activated:Connect(function() Hub.showPage(name) end)
+	return page
+end
+
+function Hub.addSection(page, titleText)
+	Hub.order += 1
+	return UI.label(string.upper(titleText), {
+		Size = UDim2.new(1, 0, 0, 22), Font = Enum.Font.GothamBold, TextSize = 11,
+		TextColor3 = THEME.MUTED, LayoutOrder = Hub.order,
+	}, page)
+end
+
+function Hub.addCollapsible(parent, titleText, startExpanded, isSub)
+	Hub.order += 1
+	local wrapper = UI.make("Frame", {
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1, LayoutOrder = Hub.order,
+	}, parent)
+	UI.make("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, wrapper)
+
+	local hdrBtn = UI.round(UI.make("TextButton", {
+		Size = UDim2.new(1, 0, 0, isSub and 34 or 38),
+		BackgroundColor3 = isSub and THEME.SIDEBAR or THEME.SURFACE,
+		BorderSizePixel = 0, Text = "", AutoButtonColor = false, LayoutOrder = 1,
+	}, wrapper), 8)
+	local hdrStroke = UI.stroke(hdrBtn, isSub and THEME.BORDER or THEME.BORDER_BRIGHT, 1, isSub and 0.35 or 0.25)
+	UI.animateButton(hdrBtn, isSub and THEME.SIDEBAR or THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, hdrStroke)
+
+	UI.label(titleText, {
+		Size = UDim2.new(1, -44, 1, 0), Position = UDim2.fromOffset(12, 0),
+		Font = Enum.Font.GothamBold, TextSize = isSub and 12 or 13,
+		TextColor3 = isSub and THEME.ACCENT or THEME.TEXT,
+	}, hdrBtn)
+
+	local expanded = startExpanded == true
+	local chevron = UI.label(expanded and "^" or "v", {
+		Size = UDim2.fromOffset(24, 24), Position = UDim2.new(1, -30, 0.5, -12),
+		Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = THEME.MUTED,
+		TextXAlignment = Enum.TextXAlignment.Center,
+	}, hdrBtn)
+
+	local body = UI.make("Frame", {
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1, Visible = expanded, LayoutOrder = 2,
+	}, wrapper)
+	UI.make("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, body)
+	UI.make("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 2) }, body)
+
+	hdrBtn.Activated:Connect(function()
+		expanded = not expanded
+		body.Visible = expanded
+		chevron.Text = expanded and "^" or "v"
+	end)
+
+	return body
+end
+
+function Hub.addButton(page, name, rightText, callback)
+	Hub.order += 1
+	local btn = UI.round(UI.make("TextButton", {
+		Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = THEME.SURFACE,
+		BorderSizePixel = 0, Text = "", AutoButtonColor = false, LayoutOrder = Hub.order,
+	}, page), 8)
+	local s = UI.stroke(btn, THEME.BORDER, 1, 0.3)
+	UI.animateButton(btn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, s)
+
+	UI.label(name, {
+		Size = UDim2.new(0.65, 0, 1, 0), Position = UDim2.fromOffset(14, 0), TextTruncate = Enum.TextTruncate.AtEnd,
+	}, btn)
+
+	local val = UI.label(rightText or "Run", {
+		Size = UDim2.new(0.35, -14, 1, 0), Position = UDim2.new(0.65, 0, 0, 0),
+		Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.MUTED, TextXAlignment = Enum.TextXAlignment.Right,
+	}, btn)
+
+	btn.Activated:Connect(function() if callback then callback(val, btn) end end)
+	return val, btn
+end
+
+function Hub.addToggle(page, name, initial, callback, allowBind)
+	Hub.order += 1
+	local rowBtn = UI.round(UI.make("TextButton", {
+		Size = UDim2.new(1, 0, 0, 40), BackgroundColor3 = THEME.SURFACE,
+		BorderSizePixel = 0, Text = "", AutoButtonColor = false, LayoutOrder = Hub.order,
+	}, page), 8)
+	local s = UI.stroke(rowBtn, THEME.BORDER, 1, 0.3)
+	UI.animateButton(rowBtn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, s)
+
+	UI.label(name, {
+		Size = UDim2.new(1, allowBind and -130 or -72, 1, 0), Position = UDim2.fromOffset(14, 0), TextTruncate = Enum.TextTruncate.AtEnd,
+	}, rowBtn)
+
+	local pill = UI.round(UI.make("Frame", {
+		Size = UDim2.fromOffset(38, 20), Position = UDim2.new(1, allowBind and -110 or -50, 0.5, -10),
+		BackgroundColor3 = initial and THEME.PILL_ON or THEME.PILL_OFF, BorderSizePixel = 0,
+	}, rowBtn), 10)
+	local knob = UI.round(UI.make("Frame", {
+		Size = UDim2.fromOffset(14, 14), Position = initial and UDim2.fromOffset(21, 3) or UDim2.fromOffset(3, 3),
+		BackgroundColor3 = initial and THEME.BG or THEME.MUTED, BorderSizePixel = 0,
+	}, pill), 7)
+
+	local isOn = initial == true
+	local function setVisual(on)
+		isOn = on
+		UI.tween(pill, 0.18, { BackgroundColor3 = on and THEME.PILL_ON or THEME.PILL_OFF })
+		UI.tween(knob, 0.2, {
+			Position = on and UDim2.fromOffset(21, 3) or UDim2.fromOffset(3, 3),
+			BackgroundColor3 = on and THEME.BG or THEME.MUTED,
+		}, Enum.EasingStyle.Back)
+	end
+
+	local function trigger()
+		local res = callback(not isOn)
+		if type(res) == "boolean" then setVisual(res) else setVisual(not isOn) end
+	end
+	rowBtn.Activated:Connect(trigger)
+
+	if allowBind then
+		local bindBtn = UI.round(UI.make("TextButton", {
+			Text = "Bind", Font = Enum.Font.GothamMedium, TextSize = 11, TextColor3 = THEME.MUTED,
+			BackgroundColor3 = THEME.BG, AutoButtonColor = false, BorderSizePixel = 0,
+			TextTruncate = Enum.TextTruncate.AtEnd, Size = UDim2.fromOffset(52, 24), Position = UDim2.new(1, -62, 0.5, -12),
+		}, rowBtn), 6)
+		local bStroke = UI.stroke(bindBtn, THEME.BORDER, 1, 0.35)
+		UI.animateButton(bindBtn, THEME.BG, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, bStroke)
+
+		local item = { button = bindBtn, run = trigger, key = nil }
+		bindBtn.Activated:Connect(function()
+			if State.listeningBind then
+				local prev = State.listeningBind
+				prev.button.Text = prev.key and prev.key.Name or "Bind"
+			end
+			State.listeningBind = item
+			bindBtn.Text = "..."
+		end)
+		table.insert(State.binds, item)
+	end
+
+	return setVisual, rowBtn
+end
+
+function Hub.addCycle(page, name, values, callback)
+	local idx = 1
+	return Hub.addButton(page, name, tostring(values[1]), function(valLabel)
+		idx = (idx % #values) + 1
+		local chosen = values[idx]
+		valLabel.Text = tostring(chosen)
+		valLabel.TextColor3 = THEME.TEXT
+		UI.tween(valLabel, 0.25, { TextColor3 = THEME.MUTED })
+		if callback then callback(chosen) end
+	end)
+end
+
+function Hub.addKeybind(page, name, initialText, onChanged)
+	Hub.order += 1
+	local row = UI.round(UI.make("Frame", {
+		Size = UDim2.new(1, 0, 0, 40), BackgroundColor3 = THEME.SURFACE,
+		BorderSizePixel = 0, LayoutOrder = Hub.order,
+	}, page), 8)
+	UI.stroke(row, THEME.BORDER, 1, 0.3)
+
+	UI.label(name, {
+		Size = UDim2.new(1, -110, 1, 0), Position = UDim2.fromOffset(14, 0), TextTruncate = Enum.TextTruncate.AtEnd,
+	}, row)
+
+	local bindBtn = UI.round(UI.make("TextButton", {
+		Text = initialText or "Bind", Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.TEXT,
+		BackgroundColor3 = THEME.BG, AutoButtonColor = false, BorderSizePixel = 0,
+		TextTruncate = Enum.TextTruncate.AtEnd, Size = UDim2.fromOffset(82, 26), Position = UDim2.new(1, -92, 0.5, -13),
+	}, row), 6)
+	local bStroke = UI.stroke(bindBtn, THEME.BORDER, 1, 0.35)
+	UI.animateButton(bindBtn, THEME.BG, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, bStroke)
+
+	local item = { button = bindBtn, isCustom = true, onChanged = onChanged, key = State.toggleMenuKey }
+	bindBtn.Activated:Connect(function()
+		if State.listeningBind then
+			local prev = State.listeningBind
+			prev.button.Text = prev.prevText or (prev.key and prev.key.Name or "Bind")
+		end
+		item.prevText = bindBtn.Text
+		State.listeningBind = item
+		bindBtn.Text = "..."
+	end)
+	return bindBtn, row
+end
+
+local function isToggleKeyPressed(keyCode)
+	if not State.toggleMenuKey then return false end
+	if keyCode == State.toggleMenuKey then return true end
+	if State.toggleMenuKey == Enum.KeyCode.Equals and (keyCode == Enum.KeyCode.Plus or keyCode == Enum.KeyCode.KeypadPlus) then
+		return true
+	end
+	return false
+end
+
+UserInputService.InputBegan:Connect(function(input)
+	if input.UserInputType ~= Enum.UserInputType.Keyboard or UserInputService:GetFocusedTextBox() then return end
+	if State.listeningBind then
+		local key = input.KeyCode ~= Enum.KeyCode.Backspace and input.KeyCode or nil
+		local target = State.listeningBind
+		State.listeningBind = nil
+		if target.isCustom then
+			target.key = key
+			if target.onChanged then target.onChanged(key, target.button) end
+			return
+		end
+		for _, item in ipairs(State.binds) do
+			if key and item.key == key then item.key = nil item.button.Text = "Bind" end
+		end
+		target.key = key
+		target.button.Text = key and key.Name or "Bind"
+		return
+	end
+	if isToggleKeyPressed(input.KeyCode) then
+		Hub.setOpen(not Hub.isOpen)
+		return
+	end
+	for _, item in ipairs(State.binds) do
+		if item.key == input.KeyCode then item.run() end
+	end
+end)
+
+---------------------------------------------------------------- 6. 3D PLAYER PREVIEW CARD & DEGRADE POPOUT VIEWER
+local espCtrl = {}
+do
+	local espHolder = UI.make("Frame", {
+		Name = "Player3DPreview", Size = UDim2.fromOffset(216, 224), AnchorPoint = Vector2.new(0, 0),
+		Position = UDim2.fromOffset(16, 16), BackgroundTransparency = 1, Visible = false, ZIndex = 15,
+	}, gui)
+	local espScale = UI.make("UIScale", { Scale = 0 }, espHolder)
+	local espCard = UI.round(UI.make("Frame", {
+		Size = UDim2.fromScale(1, 1), BackgroundColor3 = THEME.BG, BorderSizePixel = 0, Active = true, ZIndex = 15,
+	}, espHolder), 10)
+	UI.stroke(espCard, THEME.BORDER_BRIGHT, 1, 0.2)
+
+	local topBar = UI.label("3D PLAYER PREVIEW", {
+		Size = UDim2.new(1, -20, 0, 26), Position = UDim2.fromOffset(12, 4),
+		Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.MUTED, Active = true, ZIndex = 16,
+	}, espCard)
+	UI.attachDrag(topBar, espHolder)
+
+	local targetHeader = UI.label("Waiting...", {
+		Size = UDim2.new(1, -16, 0, 20), Position = UDim2.fromOffset(8, 30),
+		Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = THEME.TEXT,
+		TextXAlignment = Enum.TextXAlignment.Center, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 16,
+	}, espCard)
+
+	local hpBg = UI.round(UI.make("Frame", {
+		Size = UDim2.fromOffset(120, 4), Position = UDim2.new(0.5, -60, 0, 54),
+		BackgroundColor3 = THEME.SURFACE, BorderSizePixel = 0, ZIndex = 16,
+	}, espCard), 2)
+	local hpFill = UI.round(UI.make("Frame", {
+		Size = UDim2.fromScale(1, 1), BackgroundColor3 = THEME.GREEN, BorderSizePixel = 0, ZIndex = 17,
+	}, hpBg), 2)
+
+	local vp = UI.round(UI.make("ViewportFrame", {
+		Size = UDim2.new(1, -20, 1, -74), Position = UDim2.fromOffset(10, 64),
+		BackgroundColor3 = THEME.SIDEBAR, BorderSizePixel = 0,
+		Ambient = Color3.fromRGB(175, 180, 195), LightColor = Color3.fromRGB(255, 255, 255),
+		LightDirection = Vector3.new(-1, -1.2, -1), ZIndex = 16,
+	}, espCard), 8)
+	UI.stroke(vp, THEME.BORDER, 1, 0.4)
+	local world = UI.make("WorldModel", {}, vp)
+	local cam = Instance.new("Camera")
+	cam.FieldOfView = 50
+	vp.CurrentCamera = cam
+	cam.Parent = vp
+
+	local espWarnLbl = UI.label("Might be out of Render or Unavailable", {
+		Size = UDim2.new(1, -16, 1, -16), Position = UDim2.fromOffset(8, 8),
+		Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.RED,
+		TextXAlignment = Enum.TextXAlignment.Center, TextWrapped = true, Visible = false, ZIndex = 18,
+	}, vp)
+
+	local trackedPlayer, trackedChar, cloneModel = nil, nil, nil
+	local dist, angle, shown, lastHp = 6, 0, false, -1
+
+	function espCtrl.setVisible(show)
+		if shown == show then return end
+		shown = show
+		if show then
+			espHolder.Visible = true
+			UI.tween(espScale, 0.26, { Scale = 1 }, Enum.EasingStyle.Back)
+		else
+			UI.tween(espScale, 0.18, { Scale = 0 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+			task.delay(0.18, function() if not shown then espHolder.Visible = false end end)
+		end
+	end
+
+	function espCtrl.clear()
+		if cloneModel then cloneModel:Destroy() cloneModel = nil end
+		trackedPlayer, trackedChar = nil, nil
+	end
+
+	function espCtrl.setCorner(corner)
+		local pad = 16
+		if corner == "Top Left" then
+			espHolder.AnchorPoint = Vector2.new(0, 0)
+			UI.tween(espHolder, 0.25, { Position = UDim2.fromOffset(pad, pad) })
+		elseif corner == "Top Right" then
+			espHolder.AnchorPoint = Vector2.new(1, 0)
+			UI.tween(espHolder, 0.25, { Position = UDim2.new(1, -pad, 0, pad) })
+		elseif corner == "Bottom Left" then
+			espHolder.AnchorPoint = Vector2.new(0, 1)
+			UI.tween(espHolder, 0.25, { Position = UDim2.new(0, pad, 1, -pad) })
+		elseif corner == "Bottom Right" then
+			espHolder.AnchorPoint = Vector2.new(1, 1)
+			UI.tween(espHolder, 0.25, { Position = UDim2.new(1, -pad, 1, -pad) })
+		end
+	end
+
+	RunService.RenderStepped:Connect(function(dt)
+		if not State.playerEspOn or not State.preview3DEnabled then
+			espCtrl.setVisible(false)
+			espCtrl.clear()
+			return
+		end
+		espCtrl.setVisible(true)
+		local myChar = player.Character
+		local myPos = myChar and myChar:GetPivot().Position or workspace.CurrentCamera.CFrame.Position
+
+		local nearest, nearestDist = nil, math.huge
+		for _, other in ipairs(Players:GetPlayers()) do
+			if other ~= player and not isWhitelisted(other) then
+				local c = other.Character
+				local hum = c and c:FindFirstChildOfClass("Humanoid")
+				local anchor = c and Utils.findAnchor(c)
+				if hum and hum.Health > 0 and anchor then
+					local d = (anchor.Position - myPos).Magnitude
+					if d < nearestDist then nearestDist, nearest = d, other end
+				end
+			end
+		end
+
+		if not nearest then
+			targetHeader.Text = "No target"
+			espWarnLbl.Visible = true
+			if lastHp ~= 0 then lastHp = 0 UI.tween(hpFill, 0.2, { Size = UDim2.fromScale(0, 1) }) end
+			espCtrl.clear()
+			return
+		end
+
+		local hum = nearest.Character and nearest.Character:FindFirstChildOfClass("Humanoid")
+		local ratio = (hum and hum.MaxHealth > 0) and math.clamp(hum.Health / hum.MaxHealth, 0, 1) or 1
+		local hpColor = ratio > 0.5 and THEME.GREEN or (ratio > 0.25 and THEME.AMBER or THEME.RED)
+		if math.abs(ratio - lastHp) > 0.01 then
+			lastHp = ratio
+			UI.tween(hpFill, 0.2, { Size = UDim2.fromScale(ratio, 1), BackgroundColor3 = hpColor })
+		end
+		targetHeader.Text = string.format("%s · %dm", nearest.DisplayName, math.floor(nearestDist))
+
+		if trackedPlayer ~= nearest or trackedChar ~= nearest.Character or not cloneModel or not cloneModel.Parent then
+			espCtrl.clear()
+			local char = nearest.Character
+			if char then
+				local cloned, boxSize = Utils.cloneForViewport(char)
+				if cloned then
+					cloned.Parent = world
+					cloneModel = cloned
+					dist = Utils.cameraDistance(boxSize, cam.FieldOfView)
+					trackedPlayer, trackedChar = nearest, char
+					espWarnLbl.Visible = false
+				else
+					espWarnLbl.Visible = true
+				end
+			else
+				espWarnLbl.Visible = true
+			end
+		end
+
+		if cloneModel then
+			angle = (angle + dt * 0.75) % (math.pi * 2)
+			cam.CFrame = CFrame.lookAt(Vector3.new(math.sin(angle) * dist, dist * 0.22, math.cos(angle) * dist), Vector3.zero)
+		end
+	end)
+end
+
+-- Sleek Monochrome Popout 3D Viewer & Spectate Window
+local dgViewer = {}
+do
+	local popHolder = UI.make("Frame", {
+		Size = UDim2.fromOffset(480, 315), AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.54, 0, 0.52, 0), BackgroundTransparency = 1, Visible = false, ZIndex = 20,
+	}, gui)
+	local popScale = UI.make("UIScale", { Scale = 0 }, popHolder)
+	local popWin = UI.round(UI.make("Frame", {
+		Size = UDim2.fromScale(1, 1), BackgroundColor3 = THEME.BG, BorderSizePixel = 0, Active = true, ClipsDescendants = true, ZIndex = 21,
+	}, popHolder), 10)
+	UI.stroke(popWin, THEME.BORDER_BRIGHT, 1, 0.2)
+
+	local popDrag = UI.label("", { Size = UDim2.new(1, -40, 0, 38), Active = true, ZIndex = 22 }, popWin)
+	UI.attachDrag(popDrag, popHolder)
+	local popTitle = UI.label("3D VIEWER", {
+		Size = UDim2.new(1, -260, 0, 38), Position = UDim2.fromOffset(14, 0),
+		Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.TEXT, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 23,
+	}, popWin)
+
+	local popSortBtn = UI.round(UI.make("TextButton", {
+		Text = "Sort: Name", Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = THEME.TEXT,
+		BackgroundColor3 = THEME.SURFACE, AutoButtonColor = false, BorderSizePixel = 0, Visible = false,
+		Size = UDim2.fromOffset(74, 24), Position = UDim2.new(1, -254, 0, 7), ZIndex = 24,
+	}, popWin), 6)
+	UI.animateButton(popSortBtn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(popSortBtn, THEME.BORDER, 1, 0.3))
+
+	local popHideBtn = UI.round(UI.make("TextButton", {
+		Text = "Hide (0)", Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = THEME.TEXT,
+		BackgroundColor3 = THEME.SURFACE, AutoButtonColor = false, BorderSizePixel = 0, Visible = false,
+		Size = UDim2.fromOffset(66, 24), Position = UDim2.new(1, -176, 0, 7), ZIndex = 24,
+	}, popWin), 6)
+	UI.animateButton(popHideBtn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(popHideBtn, THEME.BORDER, 1, 0.3))
+
+	local popRefresh = UI.round(UI.make("TextButton", {
+		Text = "Refresh", Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.TEXT,
+		BackgroundColor3 = THEME.SURFACE, AutoButtonColor = false, BorderSizePixel = 0,
+		Size = UDim2.fromOffset(66, 24), Position = UDim2.new(1, -106, 0, 7), ZIndex = 24,
+	}, popWin), 6)
+	UI.animateButton(popRefresh, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(popRefresh, THEME.BORDER, 1, 0.3))
+
+	local popClose = UI.round(UI.make("TextButton", {
+		Text = "×", Font = Enum.Font.GothamBold, TextSize = 17, TextColor3 = THEME.MUTED,
+		BackgroundColor3 = THEME.SURFACE, BackgroundTransparency = 1, AutoButtonColor = false,
+		Size = UDim2.fromOffset(26, 26), Position = UDim2.new(1, -34, 0, 6), ZIndex = 24,
+	}, popWin), 6)
+	popClose.MouseEnter:Connect(function() UI.tween(popClose, 0.14, { BackgroundTransparency = 0, TextColor3 = THEME.RED }) end)
+	popClose.MouseLeave:Connect(function() UI.tween(popClose, 0.14, { BackgroundTransparency = 1, TextColor3 = THEME.MUTED }) end)
+
+	local popList = UI.round(UI.make("ScrollingFrame", {
+		Size = UDim2.new(0, 205, 1, -48), Position = UDim2.fromOffset(10, 40),
+		BackgroundColor3 = THEME.SIDEBAR, BorderSizePixel = 0, ScrollBarThickness = 3,
+		AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), ZIndex = 23,
+	}, popWin), 8)
+	UI.stroke(popList, THEME.BORDER, 1, 0.3)
+	UI.make("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, popList)
+	UI.make("UIPadding", { PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6), PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }, popList)
+
+	local popRight = UI.round(UI.make("Frame", {
+		Size = UDim2.new(1, -230, 1, -48), Position = UDim2.fromOffset(222, 40),
+		BackgroundColor3 = THEME.SIDEBAR, BorderSizePixel = 0, ZIndex = 23,
+	}, popWin), 8)
+	UI.stroke(popRight, THEME.BORDER, 1, 0.3)
+
+	local popVp = UI.round(UI.make("ViewportFrame", {
+		Size = UDim2.new(1, -16, 1, -104), Position = UDim2.fromOffset(8, 8),
+		BackgroundColor3 = THEME.BG, BorderSizePixel = 0,
+		Ambient = Color3.fromRGB(175, 180, 195), LightColor = Color3.fromRGB(255, 255, 255),
+		LightDirection = Vector3.new(-1, -1.2, -1), Active = true, ZIndex = 24,
+	}, popRight), 6)
+	UI.stroke(popVp, THEME.BORDER, 1, 0.4)
+	local popWorld = UI.make("WorldModel", {}, popVp)
+	local popCam = Instance.new("Camera")
+	popCam.FieldOfView = 50
+	popVp.CurrentCamera = popCam
+	popCam.Parent = popVp
+
+	local popWarnLbl = UI.label("Might be out of Render or Unavailable", {
+		Size = UDim2.new(1, -16, 1, -16), Position = UDim2.fromOffset(8, 8),
+		Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.RED,
+		TextXAlignment = Enum.TextXAlignment.Center, TextWrapped = true, Visible = false, ZIndex = 26,
+	}, popVp)
+
+	local popInfo = UI.label("Select a target", {
+		Size = UDim2.new(1, -16, 0, 48), Position = UDim2.new(0, 8, 1, -92),
+		Font = Enum.Font.GothamMedium, TextSize = 11, TextColor3 = THEME.TEXT,
+		TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top, ZIndex = 24,
+	}, popRight)
+
+	local popSpecBtn = UI.round(UI.make("TextButton", {
+		Size = UDim2.new(1, -16, 0, 32), Position = UDim2.new(0, 8, 1, -40),
+		BackgroundColor3 = THEME.SURFACE, AutoButtonColor = false, Text = "Spectate Target",
+		Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.TEXT, BorderSizePixel = 0, ZIndex = 24,
+	}, popRight), 6)
+	UI.animateButton(popSpecBtn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(popSpecBtn, THEME.BORDER_BRIGHT, 1, 0.25))
+
+	local popOpen, currentCfg, selectedEntry, popClone = false, nil, nil, nil
+	local popDist, popYaw, popPitch, draggingVp, lastVpPos = 5, math.rad(35), math.rad(20), false, nil
+
+	popVp.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			draggingVp, lastVpPos = true, input.Position
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if draggingVp and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			if lastVpPos then
+				local d = input.Position - lastVpPos
+				popYaw -= d.X * 0.012
+				popPitch = math.clamp(popPitch + d.Y * 0.012, -1.1, 1.1)
+			end
+			lastVpPos = input.Position
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			draggingVp, lastVpPos = false, nil
+		end
+	end)
+
+	RunService.RenderStepped:Connect(function(dt)
+		if popOpen and State.preview3DEnabled and popClone then
+			if not draggingVp then popYaw = (popYaw + dt * 0.6) % (math.pi * 2) end
+			local cosP = math.cos(popPitch)
+			popCam.CFrame = CFrame.lookAt(
+				Vector3.new(math.sin(popYaw) * cosP * popDist, math.sin(popPitch) * popDist, math.cos(popYaw) * cosP * popDist),
+				Vector3.zero
+			)
+		end
+	end)
+
+	local function clearPopModel()
+		if popClone then popClone:Destroy() popClone = nil end
+	end
+
+	local function updateSpecBtn()
+		if not selectedEntry or not selectedEntry.item or not selectedEntry.item.Parent or not Utils.findAnchor(selectedEntry.item) then
+			popSpecBtn.Text = "Cannot Spectate"
+			popSpecBtn.TextColor3 = THEME.RED
+			return
+		end
+		local active = State.spectateTarget == selectedEntry.item
+		popSpecBtn.Text = active and "Stop Spectating" or "Spectate Target"
+		popSpecBtn.TextColor3 = active and THEME.GREEN or THEME.TEXT
+	end
+
+	local function selectEntry(entry)
+		selectedEntry = entry
+		clearPopModel()
+		updateSpecBtn()
+		if not entry or not entry.item or not entry.item.Parent then
+			popInfo.Text = "Target unavailable"
+			popWarnLbl.Visible = true
+			return
+		end
+		local anchor = Utils.findAnchor(entry.item)
+		local myPos = player.Character and player.Character:GetPivot().Position or workspace.CurrentCamera.CFrame.Position
+		local distStr = anchor and string.format("%dm", math.floor((anchor.Position - myPos).Magnitude)) or "Out of Render"
+		local extra = entry.getExtra and entry.getExtra(entry.item) or ""
+		popInfo.Text = string.format("%s [%s] · %s%s", entry.label or entry.item.Name, entry.tag or "Model", distStr, extra ~= "" and ("\n" .. extra) or "")
+
+		if not State.preview3DEnabled then
+			popWarnLbl.Visible = false
+			popInfo.Text = popInfo.Text .. "\n(3D Preview Off in Settings)"
+			return
+		end
+
+		if not anchor then
+			popWarnLbl.Visible = true
+			return
+		end
+
+		local cloned, boxSize = Utils.cloneForViewport(entry.item)
+		if cloned then
+			cloned.Parent = popWorld
+			popClone = cloned
+			popDist = Utils.cameraDistance(boxSize, popCam.FieldOfView)
+			popWarnLbl.Visible = false
+		else
+			popWarnLbl.Visible = true
+		end
+	end
+
+	local sortMode = "Name" -- "Name" or "Distance"
+	local hideMenuOpen = false
+
+	local function getHiddenMap()
+		if not currentCfg or not currentCfg.hideKey then return {} end
+		State.degradeHiddenGroups[currentCfg.hideKey] = State.degradeHiddenGroups[currentCfg.hideKey] or {}
+		return State.degradeHiddenGroups[currentCfg.hideKey]
+	end
+
+	local function countHidden(hiddenMap)
+		local n = 0
+		for _, v in pairs(hiddenMap) do if v then n += 1 end end
+		return n
+	end
+
+	local function rebuildPopList()
+		for _, c in ipairs(popList:GetChildren()) do
+			if c:IsA("TextButton") then c:Destroy() end
+		end
+		if not currentCfg then return end
+		popTitle.Text = string.upper(currentCfg.title)
+
+		local supportsTools = currentCfg.supportsSortAndHide == true
+		popSortBtn.Visible = supportsTools
+		popHideBtn.Visible = supportsTools
+		popSortBtn.Text = "Sort: " .. (sortMode == "Name" and "Name" or "Dist")
+
+		local hiddenMap = getHiddenMap()
+		local hiddenCount = countHidden(hiddenMap)
+		popHideBtn.Text = hideMenuOpen and "Done" or string.format("Hide (%d)", hiddenCount)
+		popHideBtn.TextColor3 = hideMenuOpen and THEME.GREEN or (hiddenCount > 0 and THEME.AMBER or THEME.TEXT)
+
+		local rawEntries = currentCfg.collect()
+		local myPos = player.Character and player.Character:GetPivot().Position or workspace.CurrentCamera.CFrame.Position
+
+		if supportsTools and hideMenuOpen then
+			local showAllBtn = UI.round(UI.make("TextButton", {
+				Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = THEME.BG, AutoButtonColor = false,
+				BorderSizePixel = 0, Text = "Show All Groups",
+				Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.GREEN,
+				LayoutOrder = 0, ZIndex = 24,
+			}, popList), 6)
+			UI.animateButton(showAllBtn, THEME.BG, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS)
+			showAllBtn.Activated:Connect(function()
+				table.clear(hiddenMap)
+				rebuildPopList()
+			end)
+
+			local groupNames, seen = {}, {}
+			for _, entry in ipairs(rawEntries) do
+				local gName = entry.label or entry.item.Name
+				if not seen[gName] then
+					seen[gName] = true
+					table.insert(groupNames, gName)
+				end
+			end
+			table.sort(groupNames, function(a, b) return string.lower(a) < string.lower(b) end)
+
+			for i, gName in ipairs(groupNames) do
+				local isHidden = hiddenMap[gName] == true
+				local btn = UI.round(UI.make("TextButton", {
+					Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = THEME.SURFACE, AutoButtonColor = false,
+					BorderSizePixel = 0, Text = (isHidden and "[Hidden] " or "[Shown] ") .. gName,
+					Font = Enum.Font.GothamMedium, TextSize = 11,
+					TextColor3 = isHidden and THEME.RED or Utils.colorForName(gName),
+					TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+					LayoutOrder = i, ZIndex = 24,
+				}, popList), 6)
+				UI.make("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, btn)
+				UI.animateButton(btn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS)
+				btn.Activated:Connect(function()
+					hiddenMap[gName] = not hiddenMap[gName] and true or nil
+					rebuildPopList()
+				end)
+			end
+			return
+		end
+
+		local entries = {}
+		for _, entry in ipairs(rawEntries) do
+			local gName = entry.label or entry.item.Name
+			if not (supportsTools and hiddenMap[gName]) then
+				local anchor = Utils.findAnchor(entry.item)
+				entry._dist = anchor and (anchor.Position - myPos).Magnitude or math.huge
+				table.insert(entries, entry)
+			end
+		end
+
+		if supportsTools then
+			if sortMode == "Distance" then
+				table.sort(entries, function(a, b)
+					if math.abs(a._dist - b._dist) > 0.01 then return a._dist < b._dist end
+					return string.lower(a.label or a.item.Name) < string.lower(b.label or b.item.Name)
+				end)
+			else
+				table.sort(entries, function(a, b)
+					local la, lb = string.lower(a.label or a.item.Name), string.lower(b.label or b.item.Name)
+					if la ~= lb then return la < lb end
+					return a._dist < b._dist
+				end)
+			end
+		end
+
+		for i, entry in ipairs(entries) do
+			local itemColor = Utils.colorForName(entry.label or entry.item.Name)
+			local distSuffix = entry._dist < math.huge and string.format(" (%dm)", math.floor(entry._dist)) or ""
+			local btn = UI.round(UI.make("TextButton", {
+				Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = THEME.SURFACE, AutoButtonColor = false,
+				BorderSizePixel = 0, Text = string.format("[%s] %s%s", entry.tag or "Item", entry.label or entry.item.Name, distSuffix),
+				Font = Enum.Font.GothamMedium, TextSize = 11, TextColor3 = itemColor,
+				TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+				LayoutOrder = i, ZIndex = 24,
+			}, popList), 6)
+			UI.make("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, btn)
+			UI.animateButton(btn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS)
+			btn.Activated:Connect(function() selectEntry(entry) end)
+		end
+		if #entries == 0 then
+			clearPopModel()
+			selectedEntry = nil
+			updateSpecBtn()
+			popWarnLbl.Visible = true
+			popInfo.Text = currentCfg.emptyText or "Nothing found"
+		else
+			selectEntry(entries[1])
+		end
+	end
+
+	function dgViewer.open(cfg)
+		currentCfg = cfg
+		hideMenuOpen = false
+		popOpen = true
+		popHolder.Visible = true
+		rebuildPopList()
+		UI.tween(popScale, 0.24, { Scale = 1 }, Enum.EasingStyle.Back)
+	end
+
+	function dgViewer.close()
+		popOpen = false
+		hideMenuOpen = false
+		UI.tween(popScale, 0.18, { Scale = 0 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+		task.delay(0.18, function()
+			if not popOpen then popHolder.Visible = false clearPopModel() end
+		end)
+	end
+
+	popClose.Activated:Connect(dgViewer.close)
+	popRefresh.Activated:Connect(rebuildPopList)
+	popSortBtn.Activated:Connect(function()
+		sortMode = (sortMode == "Name") and "Distance" or "Name"
+		rebuildPopList()
+	end)
+	popHideBtn.Activated:Connect(function()
+		hideMenuOpen = not hideMenuOpen
+		rebuildPopList()
+	end)
+	popSpecBtn.Activated:Connect(function()
+		if not selectedEntry or not selectedEntry.item or not selectedEntry.item.Parent or not Utils.findAnchor(selectedEntry.item) then
+			popWarnLbl.Visible = true
+			updateSpecBtn()
+			return
+		end
+		if State.spectateTarget == selectedEntry.item then
+			resetCameraToSelf()
+		else
+			State.spectateTarget = selectedEntry.item
+		end
+		updateSpecBtn()
+	end)
+end
+
+---------------------------------------------------------------- 7. HOME TAB
+do
+	local home = Hub.addPage("Home")
+	Hub.order += 1
+
+	local banner = UI.round(UI.make("Frame", {
+		Size = UDim2.new(1, 0, 0, 76), BackgroundColor3 = THEME.SURFACE, BorderSizePixel = 0, LayoutOrder = Hub.order,
+	}, home), 10)
+	UI.stroke(banner, THEME.BORDER, 1, 0.25)
+	UI.make("UIGradient", {
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(28, 28, 34)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(16, 16, 19)),
+		}),
+		Rotation = 25,
+	}, banner)
+
+	local avatar = UI.round(UI.make("ImageLabel", {
+		Size = UDim2.fromOffset(52, 52), Position = UDim2.fromOffset(12, 12), BackgroundColor3 = THEME.BG, BorderSizePixel = 0,
+	}, banner), 26)
+	UI.stroke(avatar, THEME.BORDER_BRIGHT, 1.5, 0.2)
+
+	UI.label(player.DisplayName, {
+		Size = UDim2.new(1, -180, 0, 22), Position = UDim2.fromOffset(76, 16),
+		Font = Enum.Font.GothamBold, TextSize = 17, TextTruncate = Enum.TextTruncate.AtEnd,
+	}, banner)
+	UI.label("@" .. player.Name, {
+		Size = UDim2.new(1, -180, 0, 16), Position = UDim2.fromOffset(76, 40),
+		Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = THEME.MUTED, TextTruncate = Enum.TextTruncate.AtEnd,
+	}, banner)
+
+	local statusPill = UI.round(UI.make("Frame", {
+		Size = UDim2.fromOffset(86, 24), Position = UDim2.new(1, -98, 0.5, -12),
+		BackgroundColor3 = THEME.BG, BorderSizePixel = 0,
+	}, banner), 12)
+	UI.stroke(statusPill, THEME.BORDER, 1, 0.25)
+	local statusDot = UI.round(UI.make("Frame", {
+		Size = UDim2.fromOffset(6, 6), Position = UDim2.fromOffset(10, 9), BackgroundColor3 = THEME.GREEN, BorderSizePixel = 0,
+	}, statusPill), 3)
+	local statusLbl = UI.label("Alive", {
+		Size = UDim2.new(1, -22, 1, 0), Position = UDim2.fromOffset(20, 0),
+		Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.TEXT,
+	}, statusPill)
+
+	Hub.order += 1
+	local gridFrame = UI.make("Frame", {
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = Hub.order,
+	}, home)
+	UI.make("UIGridLayout", { CellSize = UDim2.new(0.5, -4, 0, 56), CellPadding = UDim2.fromOffset(8, 8), SortOrder = Enum.SortOrder.LayoutOrder }, gridFrame)
+
+	local function statTile(titleText, initialVal, tileOrder)
+		local tile = UI.round(UI.make("Frame", { BackgroundColor3 = THEME.SURFACE, BorderSizePixel = 0, LayoutOrder = tileOrder }, gridFrame), 8)
+		UI.stroke(tile, THEME.BORDER, 1, 0.35)
+		UI.label(string.upper(titleText), {
+			Size = UDim2.new(1, -20, 0, 14), Position = UDim2.fromOffset(12, 9),
+			Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = THEME.MUTED,
+		}, tile)
+		return UI.label(initialVal or "...", {
+			Size = UDim2.new(1, -20, 0, 20), Position = UDim2.fromOffset(12, 26),
+			Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = THEME.TEXT, TextTruncate = Enum.TextTruncate.AtEnd,
+		}, tile)
+	end
+
+	local overallTile = statTile("Overall", "Operational", 1)
+	local playersTile = statTile("Players", "1", 2)
+	local fpsTile = statTile("Your FPS", "60", 3)
+	local uptimeTile = statTile("Time in Server", "00:00:00", 4)
+	local regionTile = statTile("Your Region", "...", 5)
+	local creatorTile = statTile("Creator", "...", 6)
+
+	Hub.order += 1
+	UI.label("BigSigma42 smiles upon you!", {
+		Size = UDim2.new(1, 0, 0, 22), Font = Enum.Font.GothamMedium, TextSize = 11,
+		TextColor3 = THEME.MUTED, TextXAlignment = Enum.TextXAlignment.Center, LayoutOrder = Hub.order,
+	}, home)
+
+	task.spawn(function()
+		local ok, img = pcall(Players.GetUserThumbnailAsync, Players, player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size420x420)
+		if ok then avatar.Image = img end
+	end)
+	task.spawn(function()
+		local ok, name = pcall(function()
+			if game.CreatorType == Enum.CreatorType.Group then return GroupService:GetGroupInfoAsync(game.CreatorId).Name end
+			return Players:GetNameFromUserIdAsync(game.CreatorId)
+		end)
+		creatorTile.Text = ok and name or "Unpublished"
+	end)
+	task.spawn(function()
+		local ok, code = pcall(LocalizationService.GetCountryRegionForPlayerAsync, LocalizationService, player)
+		regionTile.Text = ok and code or "Unknown"
+	end)
+
+	local frames = 0
+	RunService.RenderStepped:Connect(function() frames += 1 end)
+	task.spawn(function()
+		while true do
+			task.wait(1)
+			fpsTile.Text, frames = tostring(frames), 0
+			local t = math.floor(time())
+			uptimeTile.Text = string.format("%02d:%02d:%02d", t // 3600, t // 60 % 60, t % 60)
+			playersTile.Text = tostring(#Players:GetPlayers())
+
+			local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+			local alive = hum and hum.Health > 0
+			statusLbl.Text = alive and "Alive" or "Respawning"
+			statusDot.BackgroundColor3 = alive and THEME.GREEN or THEME.AMBER
+
+			local missing = {}
+			for _, folderName in ipairs(CONFIG.RequiredFolders) do
+				if not workspace:FindFirstChild(folderName) then table.insert(missing, folderName) end
+			end
+			overallTile.Text = #missing == 0 and "Operational" or "Missing: " .. table.concat(missing, ", ")
+			overallTile.TextColor3 = #missing == 0 and THEME.GREEN or THEME.AMBER
+		end
+	end)
+end
+
+---------------------------------------------------------------- 8. DEGRADE TAB (Between Home and Items)
+local nodeViewObj, setNodeViewVisual
+do
+	local dgPage = Hub.addPage("Degrade")
+	local missingLog = {}
+	local consoleLabel
+
+	local function logMissing(pathText)
+		missingLog[pathText] = true
+		if consoleLabel then
+			local list = {}
+			for k in pairs(missingLog) do table.insert(list, k) end
+			table.sort(list)
+			consoleLabel.Text = #list > 0 and ("Missing folders: " .. table.concat(list, ", ")) or "All folders found."
+			consoleLabel.TextColor3 = #list > 0 and THEME.RED or THEME.MUTED
+		end
+	end
+
+	local function collectEntriesFromFolder(folderInst, tagName, modelsOnly, outEntries)
+		if not folderInst then return end
+		for _, child in ipairs(folderInst:GetChildren()) do
+			if (modelsOnly and child:IsA("Model")) or (not modelsOnly and (child:IsA("Model") or child:IsA("BasePart"))) then
+				table.insert(outEntries, { item = child, tag = tagName, label = child.Name })
+			end
+		end
+	end
+
+	-- 1. Main Collapsible Section: Loot & Stashes
+	local lootSection = Hub.addCollapsible(dgPage, "Loot & Stashes", true, false)
+
+	-- Subsection: World Loot (workspace.WorldLoot)
+	local worldLootSub = Hub.addCollapsible(lootSection, "World Loot", false, true)
+	local toggleWorldLootEsp = Views.create({
+		getTargets = function()
+			local list = {}
+			local folder = workspace:FindFirstChild("WorldLoot")
+			if folder then
+				for _, item in ipairs(folder:GetChildren()) do
+					if item:IsA("Model") or item:IsA("BasePart") then list[item] = item.Name end
+				end
+			else
+				logMissing("WorldLoot")
+			end
+			return list
+		end,
+		color = THEME.ACCENT,
+		useNameColor = true,
+		showName = true,
+		showDistance = true,
+	})
+	Hub.addToggle(worldLootSub, "Highlight World Loot", false, function() return toggleWorldLootEsp() end, true)
+	Hub.addButton(worldLootSub, "3D Viewer & Spectate", "Open", function()
+		dgViewer.open({
+			title = "DEGRADE · WORLD LOOT",
+			emptyText = "Nothing found in WorldLoot folder",
+			supportsSortAndHide = true,
+			hideKey = "Loot",
+			collect = function()
+				local entries = {}
+				local folder = workspace:FindFirstChild("WorldLoot")
+				if folder then collectEntriesFromFolder(folder, "WorldLoot", false, entries) else logMissing("WorldLoot") end
+				return entries
+			end,
+		})
+	end)
+
+	-- Subsection: Stashes (workspace descendants named "Stash")
+	local stashSub = Hub.addCollapsible(lootSection, "Stashes", false, true)
+	local toggleStashEsp = Views.create({
+		getTargets = function()
+			local list = {}
+			for _, desc in ipairs(workspace:GetDescendants()) do
+				if desc:IsA("Model") and desc.Name == "Stash" then
+					list[desc] = desc.Name
+				end
+			end
+			return list
+		end,
+		color = Color3.fromRGB(255, 175, 50),
+		showName = true,
+		showDistance = true,
+	})
+	Hub.addToggle(stashSub, "Highlight Stashes", false, function() return toggleStashEsp() end, true)
+	Hub.addButton(stashSub, "3D Viewer & Spectate", "Open", function()
+		dgViewer.open({
+			title = "DEGRADE · STASHES",
+			emptyText = "No Stash models found in workspace",
+			collect = function()
+				local entries = {}
+				for _, desc in ipairs(workspace:GetDescendants()) do
+					if desc:IsA("Model") and desc.Name == "Stash" then
+						table.insert(entries, { item = desc, tag = "Stash", label = desc.Name })
+					end
+				end
+				return entries
+			end,
+		})
+	end)
+
+	-- 2. Main Collapsible Section: Base & Nodes
+	local baseSection = Hub.addCollapsible(dgPage, "Base & Nodes", false, false)
+
+	-- Subsection: Deployables (workspace.Deployables)
+	local deployableSub = Hub.addCollapsible(baseSection, "Deployables", false, true)
+	local toggleDeployableEsp = Views.create({
+		getTargets = function()
+			local list = {}
+			local folder = workspace:FindFirstChild("Deployables")
+			if folder then
+				for _, item in ipairs(folder:GetChildren()) do
+					if item:IsA("Model") or item:IsA("BasePart") then list[item] = item.Name end
+				end
+			else
+				logMissing("Deployables")
+			end
+			return list
+		end,
+		color = THEME.ACCENT,
+		useNameColor = true,
+		showName = true,
+		showDistance = true,
+	})
+	Hub.addToggle(deployableSub, "Highlight Deployables", false, function() return toggleDeployableEsp() end, true)
+	Hub.addButton(deployableSub, "3D Viewer & Spectate", "Open", function()
+		dgViewer.open({
+			title = "DEGRADE · DEPLOYABLES",
+			emptyText = "Nothing found in Deployables folder",
+			supportsSortAndHide = true,
+			hideKey = "Deployables",
+			collect = function()
+				local entries = {}
+				local folder = workspace:FindFirstChild("Deployables")
+				if folder then collectEntriesFromFolder(folder, "Deployable", false, entries) else logMissing("Deployables") end
+				return entries
+			end,
+		})
+	end)
+
+	-- Subsection: Nodes (workspace.Rocks)
+	local nodesSub = Hub.addCollapsible(baseSection, "Nodes", false, true)
+	local toggleNodeEsp
+	toggleNodeEsp, nodeViewObj = Views.create({
+		getTargets = function()
+			local list = {}
+			local folder = workspace:FindFirstChild("Rocks")
+			if folder then
+				for _, item in ipairs(folder:GetChildren()) do
+					if item:IsA("Model") or item:IsA("BasePart") then list[item] = item.Name end
+				end
+			else
+				logMissing("Rocks")
+			end
+			return list
+		end,
+		color = THEME.ACCENT,
+		useNameColor = true,
+		showName = true,
+		showDistance = true,
+		isEnabled = function() return State.nodeViewAllowed end,
+	})
+	setNodeViewVisual = Hub.addToggle(nodesSub, "Node View (Rocks)", false, function(on)
+		if not State.nodeViewAllowed then
+			logMissing("Node View locked in Settings")
+			return false
+		end
+		return toggleNodeEsp(on)
+	end, true)
+	Hub.addButton(nodesSub, "3D Viewer & Spectate", "Open", function()
+		dgViewer.open({
+			title = "DEGRADE · NODES (ROCKS)",
+			emptyText = "Nothing found in Rocks folder",
+			supportsSortAndHide = true,
+			hideKey = "Nodes",
+			collect = function()
+				local entries = {}
+				local folder = workspace:FindFirstChild("Rocks")
+				if folder then collectEntriesFromFolder(folder, "Node", false, entries) else logMissing("Rocks") end
+				return entries
+			end,
+		})
+	end)
+
+	-- 3. Main Collapsible Section: Entities & Vehicles
+	local entitiesSection = Hub.addCollapsible(dgPage, "Entities & Vehicles", false, false)
+
+	-- Subsection: Scientists (workspace.Scientists)
+	local scientistsSub = Hub.addCollapsible(entitiesSection, "Scientists", false, true)
+	local toggleScientistEsp = Views.create({
+		getTargets = function()
+			local list = {}
+			local folder = workspace:FindFirstChild("Scientists")
+			if folder then
+				for _, m in ipairs(folder:GetChildren()) do
+					if m:IsA("Model") then
+						local tools = Utils.getToolsInModel(m)
+						local toolText = #tools > 0 and (" [" .. table.concat(tools, ", ") .. "]") or ""
+						list[m] = m.Name .. toolText
+					end
+				end
+			else
+				logMissing("Scientists")
+			end
+			return list
+		end,
+		color = Color3.fromRGB(0, 170, 255),
+		showName = true,
+		showDistance = true,
+	})
+	Hub.addToggle(scientistsSub, "Highlight Scientists", false, function() return toggleScientistEsp() end, true)
+	Hub.addButton(scientistsSub, "3D Viewer & Spectate (with Tools)", "Open", function()
+		dgViewer.open({
+			title = "DEGRADE · SCIENTISTS",
+			emptyText = "No models found in Scientists folder",
+			collect = function()
+				local entries = {}
+				local folder = workspace:FindFirstChild("Scientists")
+				if not folder then logMissing("Scientists") return entries end
+				for _, m in ipairs(folder:GetChildren()) do
+					if m:IsA("Model") then
+						table.insert(entries, {
+							item = m,
+							tag = "Scientist",
+							label = m.Name,
+							getExtra = function(model)
+								local tools = Utils.getToolsInModel(model)
+								return "Tools: " .. (#tools > 0 and table.concat(tools, ", ") or "None")
+							end,
+						})
+					end
+				end
+				return entries
+			end,
+		})
+	end)
+
+	-- Subsection: Animals (workspace.Animals)
+	local animalsSub = Hub.addCollapsible(entitiesSection, "Animals", false, true)
+	local toggleAnimalEsp = Views.create({
+		getTargets = function()
+			local list = {}
+			local folder = workspace:FindFirstChild("Animals")
+			if folder then
+				for _, m in ipairs(folder:GetChildren()) do
+					if m:IsA("Model") then list[m] = m.Name end
+				end
+			else
+				logMissing("Animals")
+			end
+			return list
+		end,
+		color = Color3.fromRGB(120, 240, 140),
+		useNameColor = true,
+		showName = true,
+		showDistance = true,
+	})
+	Hub.addToggle(animalsSub, "Highlight Animals", false, function() return toggleAnimalEsp() end, true)
+	Hub.addButton(animalsSub, "3D Viewer & Spectate", "Open", function()
+		dgViewer.open({
+			title = "DEGRADE · ANIMALS",
+			emptyText = "No models found in Animals folder",
+			supportsSortAndHide = true,
+			hideKey = "Animals",
+			collect = function()
+				local entries = {}
+				local folder = workspace:FindFirstChild("Animals")
+				if folder then collectEntriesFromFolder(folder, "Animal", true, entries) else logMissing("Animals") end
+				return entries
+			end,
+		})
+	end)
+
+	-- Subsection: Boats (workspace.Boats)
+	local boatsSub = Hub.addCollapsible(entitiesSection, "Boats", false, true)
+	local toggleBoatEsp = Views.create({
+		getTargets = function()
+			local list = {}
+			local folder = workspace:FindFirstChild("Boats")
+			if folder then
+				for _, m in ipairs(folder:GetChildren()) do
+					if m:IsA("Model") then list[m] = m.Name end
+				end
+			else
+				logMissing("Boats")
+			end
+			return list
+		end,
+		color = Color3.fromRGB(80, 210, 255),
+		showName = true,
+		showDistance = true,
+	})
+	Hub.addToggle(boatsSub, "Highlight Boats", false, function() return toggleBoatEsp() end, true)
+	Hub.addButton(boatsSub, "3D Viewer & Spectate", "Open", function()
+		dgViewer.open({
+			title = "DEGRADE · BOATS",
+			emptyText = "No models found in Boats folder",
+			supportsSortAndHide = true,
+			hideKey = "Boats",
+			collect = function()
+				local entries = {}
+				local folder = workspace:FindFirstChild("Boats")
+				if folder then collectEntriesFromFolder(folder, "Boat", true, entries) else logMissing("Boats") end
+				return entries
+			end,
+		})
+	end)
+
+	-- 4. Main Collapsible Section: Environment & Players
+	local envSection = Hub.addCollapsible(dgPage, "Environment & Players", false, false)
+
+	-- Toggle Bushes (workspace.Bushes transparency toggle)
+	local bushesHidden, savedBushProps = false, {}
+	local function toggleBushes(forceState)
+		local folder = workspace:FindFirstChild("Bushes")
+		if not folder then
+			logMissing("Bushes")
+			return false
+		end
+		bushesHidden = (forceState ~= nil) and forceState or (not bushesHidden)
+		if bushesHidden then
+			for _, model in ipairs(folder:GetChildren()) do
+				if model:IsA("Model") then
+					for _, desc in ipairs(model:GetDescendants()) do
+						if desc:IsA("BasePart") then
+							if savedBushProps[desc] == nil then
+								savedBushProps[desc] = { kind = "part", mod = desc.LocalTransparencyModifier }
+							end
+							desc.LocalTransparencyModifier = 1
+						elseif desc:IsA("Decal") or desc:IsA("Texture") then
+							if savedBushProps[desc] == nil then
+								savedBushProps[desc] = { kind = "tex", trans = desc.Transparency }
+							end
+							desc.Transparency = 1
+						end
+					end
+				end
+			end
+		else
+			for inst, info in pairs(savedBushProps) do
+				if inst and inst.Parent then
+					if info.kind == "part" and inst:IsA("BasePart") then
+						inst.LocalTransparencyModifier = info.mod
+					elseif info.kind == "tex" and (inst:IsA("Decal") or inst:IsA("Texture")) then
+						inst.Transparency = info.trans
+					end
+				end
+			end
+			table.clear(savedBushProps)
+		end
+		return bushesHidden
+	end
+	Hub.addToggle(envSection, "Hide Bushes", false, function(on) return toggleBushes(on) end, true)
+
+	-- Workspace Player Models (by Name / DisplayName + Health & Tools)
+	local function getPlayerNameModels()
+		local lookup = {}
+		for _, other in ipairs(Players:GetPlayers()) do
+			if other ~= player and not isWhitelisted(other) then
+				lookup[string.lower(other.Name)] = other
+				lookup[string.lower(other.DisplayName)] = other
+			end
+		end
+		local matched = {}
+		for _, desc in ipairs(workspace:GetDescendants()) do
+			if desc:IsA("Model") then
+				local p = lookup[string.lower(desc.Name)]
+				if p then matched[desc] = p end
+			end
+		end
+		return matched
+	end
+	local toggleDegradePlayersEsp = Views.create({
+		getTargets = function()
+			local list = {}
+			for model, p in pairs(getPlayerNameModels()) do
+				local hum = model:FindFirstChildOfClass("Humanoid")
+				local hp = hum and string.format("%d/%d HP", math.floor(hum.Health), math.floor(hum.MaxHealth)) or "? HP"
+				local tools = Utils.getToolsInModel(model)
+				local toolStr = #tools > 0 and (" | " .. table.concat(tools, ", ")) or ""
+				list[model] = string.format("%s (%s%s)", p.DisplayName, hp, toolStr)
+			end
+			return list
+		end,
+		color = Color3.fromRGB(60, 230, 100),
+		useNameColor = true,
+		showName = true,
+		showDistance = true,
+	})
+	Hub.addToggle(envSection, "Highlight Workspace Players", false, function() return toggleDegradePlayersEsp() end, true)
+	Hub.addButton(envSection, "3D Viewer & Spectate (Players)", "Open", function()
+		dgViewer.open({
+			title = "DEGRADE · WORKSPACE PLAYERS",
+			emptyText = "No player models found in workspace",
+			collect = function()
+				local entries = {}
+				for model, p in pairs(getPlayerNameModels()) do
+					table.insert(entries, {
+						item = model,
+						tag = "Player",
+						label = p.DisplayName,
+						getExtra = function(m)
+							local hum = m:FindFirstChildOfClass("Humanoid")
+							local hp = hum and string.format("%d/%d", math.floor(hum.Health), math.floor(hum.MaxHealth)) or "N/A"
+							local tools = Utils.getToolsInModel(m)
+							return string.format("HP: %s | Tools: %s", hp, #tools > 0 and table.concat(tools, ", ") or "None")
+						end,
+					})
+				end
+				return entries
+			end,
+		})
+	end)
+
+	-- 5. Main Collapsible Section: Whitelist (Excludes players from ESP & 3D Preview)
+	local whitelistSection = Hub.addCollapsible(dgPage, "Whitelist", false, false)
+	Hub.order += 1
+	local wlBox = UI.round(UI.make("TextBox", {
+		Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = THEME.SURFACE, Text = "",
+		PlaceholderText = "Username or DisplayName to toggle whitelist...", PlaceholderColor3 = THEME.MUTED,
+		TextColor3 = THEME.TEXT, Font = Enum.Font.GothamMedium, TextSize = 12,
+		ClearTextOnFocus = false, LayoutOrder = Hub.order,
+	}, whitelistSection), 8)
+	UI.stroke(wlBox, THEME.BORDER, 1, 0.3)
+	UI.make("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, wlBox)
+
+	Hub.order += 1
+	local wlStatusLbl = UI.label("Whitelisted: None", {
+		Size = UDim2.new(1, 0, 0, 22), Font = Enum.Font.GothamMedium, TextSize = 11,
+		TextColor3 = THEME.MUTED, TextTruncate = Enum.TextTruncate.AtEnd, LayoutOrder = Hub.order,
+	}, whitelistSection)
+
+	local function refreshWhitelistLabel()
+		local names = {}
+		for k, v in pairs(State.whitelist) do
+			if v then table.insert(names, k) end
+		end
+		table.sort(names)
+		wlStatusLbl.Text = #names > 0 and ("Whitelisted: " .. table.concat(names, ", ")) or "Whitelisted: None"
+	end
+
+	local function resolveUsernameInput(rawText)
+		local trimmed = string.match(rawText or "", "^%s*(.-)%s*$")
+		if trimmed == "" then return nil end
+		local lowerInput = string.lower(trimmed)
+		for _, other in ipairs(Players:GetPlayers()) do
+			if string.sub(string.lower(other.Name), 1, #lowerInput) == lowerInput then
+				return other.Name
+			end
+			if string.sub(string.lower(other.DisplayName), 1, #lowerInput) == lowerInput then
+				return other.DisplayName
+			end
+		end
+		return trimmed
+	end
+
+	local function submitWhitelist(valLabel)
+		local resolved = resolveUsernameInput(wlBox.Text)
+		if not resolved then
+			if valLabel then
+				valLabel.Text = "Enter name"
+				valLabel.TextColor3 = THEME.AMBER
+			end
+			return
+		end
+		local key = string.lower(resolved)
+		if State.whitelist[key] then
+			State.whitelist[key] = nil
+			if valLabel then valLabel.Text = "Removed" valLabel.TextColor3 = THEME.RED end
+		else
+			State.whitelist[key] = true
+			if valLabel then valLabel.Text = "Added" valLabel.TextColor3 = THEME.GREEN end
+		end
+		wlBox.Text = ""
+		refreshWhitelistLabel()
+		if valLabel then
+			task.delay(1.2, function()
+				valLabel.Text = "Add / Remove"
+				UI.tween(valLabel, 0.2, { TextColor3 = THEME.MUTED })
+			end)
+		end
+	end
+
+	wlBox.FocusLost:Connect(function(enter) if enter then submitWhitelist(nil) end end)
+	Hub.addButton(whitelistSection, "Toggle Whitelist", "Add / Remove", submitWhitelist)
+
+	Hub.addButton(whitelistSection, "Clear Whitelist", "Clear", function(valLabel)
+		table.clear(State.whitelist)
+		refreshWhitelistLabel()
+		valLabel.Text = "Cleared"
+		valLabel.TextColor3 = THEME.GREEN
+		task.delay(1.2, function()
+			valLabel.Text = "Clear"
+			UI.tween(valLabel, 0.2, { TextColor3 = THEME.MUTED })
+		end)
+	end)
+
+	-- 6. Small Red Console Section at the bottom for missing folders
+	Hub.order += 1
+	local consoleBox = UI.round(UI.make("Frame", {
+		Size = UDim2.new(1, 0, 0, 34),
+		BackgroundColor3 = Color3.fromRGB(28, 14, 16),
+		BorderSizePixel = 0,
+		LayoutOrder = Hub.order,
+	}, dgPage), 8)
+	UI.stroke(consoleBox, THEME.RED, 1, 0.45)
+	consoleLabel = UI.label("Folder Console: Ready", {
+		Size = UDim2.new(1, -16, 1, 0),
+		Position = UDim2.fromOffset(8, 0),
+		Font = Enum.Font.Code,
+		TextSize = 11,
+		TextColor3 = THEME.MUTED,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	}, consoleBox)
+end
+
+---------------------------------------------------------------- 9. ITEMS TAB
+do
+	local itemsPage = Hub.addPage("Items")
+
+	local toggleItemEsp = Views.create({
+		getTargets = function()
+			local list = {}
+			local folder = workspace:FindFirstChild(CONFIG.ItemsFolder)
+			if folder then
+				for _, item in ipairs(folder:GetChildren()) do
+					if item:IsA("Model") or item:IsA("BasePart") then list[item] = item.Name end
+				end
+			end
+			return list
+		end,
+		color = Color3.fromRGB(230, 230, 238),
+		useNameColor = true,
+		showName = true,
+		showDistance = true,
+	})
+
+	Hub.addSection(itemsPage, "Item Tools")
+	Hub.addToggle(itemsPage, "Highlight " .. CONFIG.ItemsFolder, false, function() return toggleItemEsp() end, true)
+
+	Hub.addSection(itemsPage, "3D Item Inspector")
+	Hub.order += 1
+	local inspectorCard = UI.round(UI.make("Frame", {
+		Size = UDim2.new(1, 0, 0, 178), BackgroundColor3 = THEME.SURFACE, BorderSizePixel = 0, LayoutOrder = Hub.order,
+	}, itemsPage), 8)
+	UI.stroke(inspectorCard, THEME.BORDER, 1, 0.3)
+
+	local itemVp = UI.round(UI.make("ViewportFrame", {
+		Size = UDim2.new(0, 160, 1, -16), Position = UDim2.fromOffset(8, 8),
+		BackgroundColor3 = THEME.SIDEBAR, BorderSizePixel = 0,
+		Ambient = Color3.fromRGB(175, 180, 195), LightColor = Color3.fromRGB(255, 255, 255),
+		LightDirection = Vector3.new(-1, -1.2, -1),
+	}, inspectorCard), 6)
+	UI.stroke(itemVp, THEME.BORDER, 1, 0.4)
+	local itemWorld = UI.make("WorldModel", {}, itemVp)
+	local itemCam = Instance.new("Camera")
+	itemCam.FieldOfView = 50
+	itemVp.CurrentCamera = itemCam
+	itemCam.Parent = itemVp
+
+	local itemWarnLbl = UI.label("Might be out of Render or Unavailable", {
+		Size = UDim2.new(1, -12, 1, -12), Position = UDim2.fromOffset(6, 6),
+		Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.RED,
+		TextXAlignment = Enum.TextXAlignment.Center, TextWrapped = true, Visible = false, ZIndex = 5,
+	}, itemVp)
+
+	local itemNameLbl = UI.label("No item selected", {
+		Size = UDim2.new(1, -188, 0, 22), Position = UDim2.fromOffset(178, 12),
+		Font = Enum.Font.GothamBold, TextSize = 13, TextTruncate = Enum.TextTruncate.AtEnd,
+	}, inspectorCard)
+	local itemDistLbl = UI.label("Folder: " .. CONFIG.ItemsFolder, {
+		Size = UDim2.new(1, -188, 0, 18), Position = UDim2.fromOffset(178, 36),
+		Font = Enum.Font.GothamMedium, TextSize = 11, TextColor3 = THEME.MUTED, TextTruncate = Enum.TextTruncate.AtEnd,
+	}, inspectorCard)
+
+	local prevBtn = UI.round(UI.make("TextButton", {
+		Text = "Prev", Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.TEXT,
+		BackgroundColor3 = THEME.BG, AutoButtonColor = false, BorderSizePixel = 0,
+		Size = UDim2.new(0.5, -98, 0, 32), Position = UDim2.new(0, 178, 1, -42),
+	}, inspectorCard), 6)
+	UI.animateButton(prevBtn, THEME.BG, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(prevBtn, THEME.BORDER, 1, 0.3))
+
+	local nextBtn = UI.round(UI.make("TextButton", {
+		Text = "Next", Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.TEXT,
+		BackgroundColor3 = THEME.BG, AutoButtonColor = false, BorderSizePixel = 0,
+		Size = UDim2.new(0.5, -98, 0, 32), Position = UDim2.new(0.5, 90, 1, -42),
+	}, inspectorCard), 6)
+	UI.animateButton(nextBtn, THEME.BG, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(nextBtn, THEME.BORDER, 1, 0.3))
+
+	local itemClone, itemDist, itemAngle, itemIdx = nil, 5, 0, 1
+	local function showItemAt(delta)
+		if itemClone then itemClone:Destroy() itemClone = nil end
+		local folder = workspace:FindFirstChild(CONFIG.ItemsFolder)
+		local list = {}
+		if folder then
+			for _, c in ipairs(folder:GetChildren()) do
+				if c:IsA("Model") or c:IsA("BasePart") then table.insert(list, c) end
+			end
+		end
+		if #list == 0 then
+			itemNameLbl.Text = "No items found"
+			itemDistLbl.Text = "Missing: " .. CONFIG.ItemsFolder
+			itemWarnLbl.Visible = true
+			return
+		end
+		itemIdx = ((itemIdx - 1 + delta) % #list) + 1
+		local chosen = list[itemIdx]
+		itemNameLbl.Text = string.format("%s (%d/%d)", chosen.Name, itemIdx, #list)
+		local anchor = Utils.findAnchor(chosen)
+		local myPos = player.Character and player.Character:GetPivot().Position or workspace.CurrentCamera.CFrame.Position
+		itemDistLbl.Text = anchor and string.format("Distance: %dm", math.floor((anchor.Position - myPos).Magnitude)) or "Out of Render"
+
+		if not State.preview3DEnabled then
+			itemWarnLbl.Visible = false
+			itemDistLbl.Text = "3D Preview is Off in Settings"
+			return
+		end
+		local cloned, boxSize = Utils.cloneForViewport(chosen)
+		if cloned then
+			cloned.Parent = itemWorld
+			itemClone = cloned
+			itemDist = Utils.cameraDistance(boxSize, itemCam.FieldOfView)
+			itemWarnLbl.Visible = false
+		else
+			itemWarnLbl.Visible = true
+		end
+	end
+
+	prevBtn.Activated:Connect(function() showItemAt(-1) end)
+	nextBtn.Activated:Connect(function() showItemAt(1) end)
+	Hub.addButton(itemsPage, "Refresh Item List", "Refresh", function() showItemAt(0) end)
+
+	RunService.RenderStepped:Connect(function(dt)
+		if Hub.currentPage == "Items" and State.preview3DEnabled and itemClone then
+			itemAngle = (itemAngle + dt * 0.7) % (math.pi * 2)
+			itemCam.CFrame = CFrame.lookAt(Vector3.new(math.sin(itemAngle) * itemDist, itemDist * 0.35, math.cos(itemAngle) * itemDist), Vector3.zero)
+		end
+	end)
+end
+
+---------------------------------------------------------------- 10. PLAYERS TAB
+do
+	local playersPage = Hub.addPage("Players")
+	local togglePlayerHighlight = Views.create({
+		getTargets = function()
+			local list = {}
+			for _, other in ipairs(Players:GetPlayers()) do
+				if other ~= player and not isWhitelisted(other) and other.Character then
+					list[other.Character] = other.DisplayName
+				end
+			end
+			return list
+		end,
+		color = Color3.fromRGB(235, 235, 240),
+		showName = true,
+		showDistance = true,
+	})
+
+	Hub.addSection(playersPage, "ESP & 3D Preview")
+	Hub.addToggle(playersPage, "Highlight & 3D Player Preview", false, function(on)
+		State.playerEspOn = on
+		return togglePlayerHighlight(on)
+	end, true)
+
+	local spectateStatusLbl
+	local function setSpectate(other)
+		if other then
+			State.spectateTarget = other
+			if spectateStatusLbl then spectateStatusLbl.Text = other.DisplayName end
+		else
+			resetCameraToSelf()
+			if spectateStatusLbl then spectateStatusLbl.Text = "Self" end
+		end
+	end
+
+	Hub.addSection(playersPage, "Spectate")
+	spectateStatusLbl = Hub.addButton(playersPage, "Stop Spectating", "Self", function() setSpectate(nil) end)
+
+	local playerRowFrames = {}
+	local function rebuildPlayerRows(leaving)
+		for _, f in ipairs(playerRowFrames) do f:Destroy() end
+		table.clear(playerRowFrames)
+		for _, other in ipairs(Players:GetPlayers()) do
+			if other ~= player and other ~= leaving then
+				local _, btn = Hub.addButton(playersPage, other.DisplayName, "Spectate", function() setSpectate(other) end)
+				table.insert(playerRowFrames, btn)
+			end
+		end
+	end
+	Players.PlayerAdded:Connect(function() rebuildPlayerRows() end)
+	Players.PlayerRemoving:Connect(function(other)
+		if other == State.spectateTarget then setSpectate(nil) end
+		rebuildPlayerRows(other)
+	end)
+	rebuildPlayerRows()
+end
+
+---------------------------------------------------------------- 11. GAME TAB (Includes Executor)
+do
+	local gamePage = Hub.addPage("Game")
+
+	local function applyStats(character)
+		local hum = character and character:WaitForChild("Humanoid", 5)
+		if not hum then return end
+		if State.stats.speed then hum.WalkSpeed = State.stats.speed end
+		if State.stats.jump then hum.UseJumpPower = true hum.JumpPower = State.stats.jump end
+	end
+	player.CharacterAdded:Connect(applyStats)
+
+	local function setStat(name, val)
+		if name == "fov" then workspace.CurrentCamera.FieldOfView = math.clamp(val, 1, 120)
+		else State.stats[name] = val applyStats(player.Character) end
+	end
+
+	Hub.addSection(gamePage, "Character & Camera")
+	Hub.addCycle(gamePage, "Walk Speed", { 16, 32, 64, 100 }, function(v) setStat("speed", v) end)
+	Hub.addCycle(gamePage, "Jump Power", { 50, 100, 150, 200 }, function(v) setStat("jump", v) end)
+	Hub.addCycle(gamePage, "Field of View", { 70, 90, 110 }, function(v) setStat("fov", v) end)
+
+	local noclip, changedParts = false, {}
+	RunService.Stepped:Connect(function()
+		if not noclip or not player.Character then return end
+		for _, part in ipairs(player.Character:GetDescendants()) do
+			if part:IsA("BasePart") and part.CanCollide then
+				changedParts[part] = true
+				part.CanCollide = false
+			end
+		end
+	end)
+	local setNoclipVisual = Hub.addToggle(gamePage, "Noclip", false, function(on)
+		noclip = on
+		if not noclip then
+			for part in pairs(changedParts) do if part and part.Parent then part.CanCollide = true end end
+			table.clear(changedParts)
+		end
+		return noclip
+	end, true)
+
+	local camSaved
+	Hub.addToggle(gamePage, "Third Person", false, function()
+		if camSaved then
+			player.CameraMinZoomDistance = 0.5
+			player.CameraMaxZoomDistance = camSaved.max
+			player.CameraMinZoomDistance = camSaved.min
+			player.CameraMode = camSaved.mode
+			camSaved = nil
+			return false
+		end
+		camSaved = { mode = player.CameraMode, min = player.CameraMinZoomDistance, max = player.CameraMaxZoomDistance }
+		player.CameraMode = Enum.CameraMode.Classic
+		player.CameraMaxZoomDistance = 20
+		player.CameraMinZoomDistance = 10
+		return true
+	end, true)
+
+	local clickTp = false
+	UserInputService.InputBegan:Connect(function(input, processed)
+		if processed or not clickTp or input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+		local pos = input.Position
+		for _, obj in ipairs(playerGui:GetGuiObjectsAtPosition(pos.X, pos.Y)) do
+			if obj:FindFirstAncestor("RIOTHub") then return end
+		end
+		local char = player.Character
+		if not char then return end
+		local ray = workspace.CurrentCamera:ScreenPointToRay(pos.X, pos.Y)
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = { char }
+		local hit = workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
+		if hit then char:PivotTo(CFrame.new(hit.Position + Vector3.new(0, 3, 0)) * char:GetPivot().Rotation) end
+	end)
+	UserInputService.TouchTapInWorld:Connect(function(pos, processed)
+		if processed or not clickTp then return end
+		local char = player.Character
+		if not char then return end
+		local ray = workspace.CurrentCamera:ViewportPointToRay(pos.X, pos.Y)
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = { char }
+		local hit = workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
+		if hit then char:PivotTo(CFrame.new(hit.Position + Vector3.new(0, 3, 0)) * char:GetPivot().Rotation) end
+	end)
+	Hub.addToggle(gamePage, "Click to Teleport", false, function(on) clickTp = on return clickTp end, true)
+
+	Hub.addSection(gamePage, "World")
+	local savedLighting
+	local function toggleFullbright()
+		if savedLighting then
+			for k, v in pairs(savedLighting) do Lighting[k] = v end
+			savedLighting = nil
+			return false
+		end
+		savedLighting = {}
+		for k, v in pairs({ Ambient = Color3.new(1, 1, 1), Brightness = 2, ClockTime = 14, FogEnd = 100000, GlobalShadows = false }) do
+			savedLighting[k] = Lighting[k]
+			Lighting[k] = v
+		end
+		return true
+	end
+	local setFbVisual = Hub.addToggle(gamePage, "Fullbright", false, toggleFullbright, true)
+
+	local function resetChar()
+		local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+		if hum then hum.Health = 0 end
+	end
+	Hub.addButton(gamePage, "Reset Character", "Run", resetChar)
+
+	Hub.addSection(gamePage, "Executor")
+	Hub.order += 1
+	local execBox = UI.round(UI.make("TextBox", {
+		Size = UDim2.new(1, 0, 0, 40), BackgroundColor3 = THEME.SURFACE, Text = "",
+		PlaceholderText = "speed 50, jump 100, fov 90, noclip, fullbright, reset",
+		PlaceholderColor3 = THEME.MUTED, TextColor3 = THEME.TEXT, Font = Enum.Font.Code,
+		TextSize = 12, ClearTextOnFocus = false, LayoutOrder = Hub.order,
+	}, gamePage), 8)
+	UI.stroke(execBox, THEME.BORDER, 1, 0.3)
+	UI.make("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, execBox)
+
+	local execStatusLbl
+	local function runCommand()
+		local cmd, arg = execBox.Text:lower():match("^%s*(%a+)%s*(%S*)")
+		local n = tonumber(arg)
+		if (cmd == "speed" or cmd == "jump" or cmd == "fov") and n then
+			setStat(cmd, n)
+			if execStatusLbl then execStatusLbl.Text = "Ran: " .. cmd .. " " .. n end
+		elseif cmd == "noclip" then
+			noclip = not noclip
+			if not noclip then
+				for part in pairs(changedParts) do if part and part.Parent then part.CanCollide = true end end
+				table.clear(changedParts)
+			end
+			setNoclipVisual(noclip)
+			if execStatusLbl then execStatusLbl.Text = "Noclip: " .. (noclip and "On" or "Off") end
+		elseif cmd == "fullbright" or cmd == "fb" then
+			local fb = toggleFullbright()
+			setFbVisual(fb)
+			if execStatusLbl then execStatusLbl.Text = "Fullbright: " .. (fb and "On" or "Off") end
+		elseif cmd == "reset" then
+			resetChar()
+			if execStatusLbl then execStatusLbl.Text = "Resetting..." end
+		else
+			if execStatusLbl then execStatusLbl.Text = "Unknown cmd" end
+			return
+		end
+		execBox.Text = ""
+	end
+	execStatusLbl = Hub.addButton(gamePage, "Execute Command", "Run", runCommand)
+	execBox.FocusLost:Connect(function(enter) if enter then runCommand() end end)
+end
+
+---------------------------------------------------------------- 12. VERIFIED GAMES TAB
+do
+	local gamesPage = Hub.addPage("Verified Games")
+	Hub.addSection(gamesPage, "Current Detection")
+	Hub.addButton(gamesPage, "Game: " .. DetectedGame.name, DetectedGame.matchedKeyword, function(valLabel)
+		valLabel.Text = DetectedGame.source
+		valLabel.TextColor3 = THEME.GREEN
+	end)
+
+	Hub.addSection(gamesPage, "Games List")
+	Hub.order += 1
+	local linkBox = UI.round(UI.make("TextBox", {
+		Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = THEME.SURFACE, Text = CONFIG.GamesListUrl,
+		TextColor3 = THEME.MUTED, Font = Enum.Font.Code, TextSize = 11, TextEditable = false,
+		ClearTextOnFocus = false, TextTruncate = Enum.TextTruncate.AtEnd, LayoutOrder = Hub.order,
+	}, gamesPage), 8)
+	UI.stroke(linkBox, THEME.BORDER, 1, 0.3)
+	UI.make("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, linkBox)
+
+	Hub.addButton(gamesPage, "Copy Games List Link", "Copy", function(valLabel)
+		local copied = Utils.copyText(CONFIG.GamesListUrl, linkBox)
+		valLabel.Text = copied and "Copied!" or "Press Ctrl+C"
+		valLabel.TextColor3 = THEME.GREEN
+		task.delay(1.8, function() valLabel.Text = "Copy" UI.tween(valLabel, 0.2, { TextColor3 = THEME.MUTED }) end)
+	end)
+
+	Hub.addSection(gamesPage, "Verified Experiences")
+	for _, g in ipairs(CONFIG.VerifiedGames) do
+		Hub.addButton(gamesPage, g.name, "by " .. (g.owner or "BigSigma42"), function(valLabel)
+			valLabel.Text = "Verified ✓"
+			valLabel.TextColor3 = THEME.GREEN
+			task.delay(1.2, function()
+				valLabel.Text = "by " .. (g.owner or "BigSigma42")
+				UI.tween(valLabel, 0.2, { TextColor3 = THEME.MUTED })
+			end)
+		end)
+	end
+end
+
+---------------------------------------------------------------- 13. DEX / EXPLORER TAB
+do
+	local dexPage = Hub.addPage("Dex")
+	local ROOTS = { workspace, Players, ReplicatedStorage, Lighting, playerGui }
+	local currentNode, selectedNode, searchFilter = nil, nil, ""
+
+	Hub.addSection(dexPage, "Explorer")
+	Hub.order += 1
+	local pathBar = UI.round(UI.make("Frame", {
+		Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = THEME.SURFACE, BorderSizePixel = 0, LayoutOrder = Hub.order,
+	}, dexPage), 8)
+	UI.stroke(pathBar, THEME.BORDER, 1, 0.3)
+
+	local backBtn = UI.round(UI.make("TextButton", {
+		Text = "<", Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = THEME.TEXT,
+		BackgroundColor3 = THEME.BG, AutoButtonColor = false, BorderSizePixel = 0,
+		Size = UDim2.fromOffset(26, 24), Position = UDim2.fromOffset(5, 5),
+	}, pathBar), 6)
+	UI.animateButton(backBtn, THEME.BG, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(backBtn, THEME.BORDER, 1, 0.35))
+
+	local pathLbl = UI.label("Root", {
+		Size = UDim2.new(1, -104, 1, 0), Position = UDim2.fromOffset(38, 0),
+		Font = Enum.Font.Code, TextSize = 11, TextColor3 = THEME.TEXT, TextTruncate = Enum.TextTruncate.AtEnd,
+	}, pathBar)
+
+	local refreshDexBtn = UI.round(UI.make("TextButton", {
+		Text = "Refresh", Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.MUTED,
+		BackgroundColor3 = THEME.BG, AutoButtonColor = false, BorderSizePixel = 0,
+		Size = UDim2.fromOffset(56, 24), Position = UDim2.new(1, -61, 0, 5),
+	}, pathBar), 6)
+	UI.animateButton(refreshDexBtn, THEME.BG, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(refreshDexBtn, THEME.BORDER, 1, 0.35))
+
+	Hub.order += 1
+	local searchBox = UI.round(UI.make("TextBox", {
+		Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = THEME.SURFACE, Text = "",
+		PlaceholderText = "Filter by name or class...", PlaceholderColor3 = THEME.MUTED,
+		TextColor3 = THEME.TEXT, Font = Enum.Font.GothamMedium, TextSize = 12,
+		ClearTextOnFocus = false, LayoutOrder = Hub.order,
+	}, dexPage), 8)
+	UI.stroke(searchBox, THEME.BORDER, 1, 0.3)
+	UI.make("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, searchBox)
+
+	Hub.order += 1
+	local inspector = UI.round(UI.make("Frame", {
+		Size = UDim2.new(1, 0, 0, 46), BackgroundColor3 = THEME.SURFACE, BorderSizePixel = 0, LayoutOrder = Hub.order,
+	}, dexPage), 8)
+	UI.stroke(inspector, THEME.BORDER_BRIGHT, 1, 0.3)
+
+	local selTitle = UI.label("Select an instance", {
+		Size = UDim2.new(1, -90, 0, 18), Position = UDim2.fromOffset(10, 5),
+		Font = Enum.Font.GothamBold, TextSize = 12, TextTruncate = Enum.TextTruncate.AtEnd,
+	}, inspector)
+	local selSub = UI.label("Click a row to inspect or open", {
+		Size = UDim2.new(1, -90, 0, 14), Position = UDim2.fromOffset(10, 24),
+		Font = Enum.Font.Code, TextSize = 10, TextColor3 = THEME.MUTED, TextTruncate = Enum.TextTruncate.AtEnd,
+	}, inspector)
+
+	local delBtn = UI.round(UI.make("TextButton", {
+		Text = "Delete", Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.RED,
+		BackgroundColor3 = THEME.BG, AutoButtonColor = false, BorderSizePixel = 0,
+		Size = UDim2.fromOffset(66, 26), Position = UDim2.new(1, -74, 0.5, -13),
+	}, inspector), 6)
+	UI.animateButton(delBtn, THEME.BG, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(delBtn, THEME.BORDER, 1, 0.35))
+
+	local dexRows = {}
+	local function updateInspector(inst)
+		selectedNode = inst
+		if not inst or not inst.Parent then
+			selTitle.Text = "Select an instance"
+			selSub.Text = "Click a row to inspect or open"
+			return
+		end
+		selTitle.Text = inst.Name .. "  (" .. inst.ClassName .. ")"
+		selSub.Text = inst:GetFullName()
+	end
+
+	local function rebuildDex()
+		for _, r in ipairs(dexRows) do r:Destroy() end
+		table.clear(dexRows)
+		pathLbl.Text = currentNode and currentNode:GetFullName() or "Root Services"
+		local list = currentNode and currentNode:GetChildren() or ROOTS
+		local q = string.lower(searchFilter)
+
+		local shownCount = 0
+		for _, child in ipairs(list) do
+			local match = (q == "")
+				or string.find(string.lower(child.Name), q, 1, true)
+				or string.find(string.lower(child.ClassName), q, 1, true)
+			if match then
+				shownCount += 1
+				if shownCount > 80 then break end
+				local childCount = #child:GetChildren()
+				local rightStr = childCount > 0 and string.format("%s (%d) >", child.ClassName, childCount) or child.ClassName
+				local _, rowBtn = Hub.addButton(dexPage, child.Name, rightStr, function()
+					updateInspector(child)
+					if #child:GetChildren() > 0 then currentNode = child rebuildDex() end
+				end)
+				table.insert(dexRows, rowBtn)
+			end
+		end
+	end
+
+	backBtn.Activated:Connect(function()
+		if currentNode then
+			local parent = currentNode.Parent
+			currentNode = (parent and parent ~= game) and parent or nil
+			rebuildDex()
+		end
+	end)
+	refreshDexBtn.Activated:Connect(rebuildDex)
+	searchBox:GetPropertyChangedSignal("Text"):Connect(function() searchFilter = searchBox.Text rebuildDex() end)
+	delBtn.Activated:Connect(function()
+		if selectedNode and selectedNode ~= workspace and selectedNode ~= Players and selectedNode.Parent then
+			pcall(function() selectedNode:Destroy() end)
+			updateInspector(nil)
+			rebuildDex()
+		end
+	end)
+	rebuildDex()
+end
+
+---------------------------------------------------------------- 14. CUSTOM CURSOR SYSTEM
+local CursorCtrl = {}
+do
+	local cursorHolder = UI.make("Frame", {
+		Name = "CustomCursor", Size = UDim2.fromOffset(24, 24), AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundTransparency = 1, Visible = false, ZIndex = 100,
+	}, gui)
+
+	local dotFrame = UI.round(UI.make("Frame", {
+		Size = UDim2.fromOffset(7, 7), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+		BackgroundColor3 = State.cursorColor, BorderSizePixel = 0, ZIndex = 101,
+	}, cursorHolder), 4)
+	UI.stroke(dotFrame, Color3.new(0, 0, 0), 1, 0.2)
+
+	local ringFrame = UI.round(UI.make("Frame", {
+		Size = UDim2.fromOffset(16, 16), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+		BackgroundTransparency = 1, Visible = false, ZIndex = 101,
+	}, cursorHolder), 8)
+	local ringStroke = UI.stroke(ringFrame, State.cursorColor, 1.8, 0)
+	local ringCenter = UI.round(UI.make("Frame", {
+		Size = UDim2.fromOffset(4, 4), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+		BackgroundColor3 = State.cursorColor, BorderSizePixel = 0, ZIndex = 102,
+	}, ringFrame), 2)
+
+	local crossFrame = UI.make("Frame", {
+		Size = UDim2.fromOffset(20, 20), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+		BackgroundTransparency = 1, Visible = false, ZIndex = 101,
+	}, cursorHolder)
+	local crossBars = {}
+	for _, spec in ipairs({
+		{ UDim2.fromOffset(2, 6), UDim2.new(0.5, -1, 0, 1) },
+		{ UDim2.fromOffset(2, 6), UDim2.new(0.5, -1, 1, -7) },
+		{ UDim2.fromOffset(6, 2), UDim2.new(0, 1, 0.5, -1) },
+		{ UDim2.fromOffset(6, 2), UDim2.new(1, -7, 0.5, -1) },
+		{ UDim2.fromOffset(2, 2), UDim2.new(0.5, -1, 0.5, -1) },
+	}) do
+		local bar = UI.make("Frame", {
+			Size = spec[1], Position = spec[2], BackgroundColor3 = State.cursorColor, BorderSizePixel = 0, ZIndex = 101,
+		}, crossFrame)
+		table.insert(crossBars, bar)
+	end
+
+	local arrowLbl = UI.label("▲", {
+		Size = UDim2.fromOffset(18, 18), Position = UDim2.fromOffset(9, 9),
+		Font = Enum.Font.GothamBlack, TextSize = 15, TextColor3 = State.cursorColor,
+		TextXAlignment = Enum.TextXAlignment.Center, Rotation = -32, Visible = false, ZIndex = 101,
+	}, cursorHolder)
+	arrowLbl.TextStrokeTransparency = 0.15
+
+	function CursorCtrl.refresh()
+		UserInputService.MouseIconEnabled = not State.customCursorOn
+		cursorHolder.Visible = State.customCursorOn
+		dotFrame.Visible = (State.cursorStyle == "Small Dot")
+		ringFrame.Visible = (State.cursorStyle == "Ring")
+		crossFrame.Visible = (State.cursorStyle == "Crosshair")
+		arrowLbl.Visible = (State.cursorStyle == "Mouse Arrow")
+
+		local col = State.cursorColor
+		dotFrame.BackgroundColor3 = col
+		ringStroke.Color = col
+		ringCenter.BackgroundColor3 = col
+		arrowLbl.TextColor3 = col
+		for _, bar in ipairs(crossBars) do bar.BackgroundColor3 = col end
+	end
+
+	RunService.RenderStepped:Connect(function()
+		if not State.customCursorOn then return end
+		local pos = UserInputService:GetMouseLocation()
+		cursorHolder.Position = UDim2.fromOffset(pos.X, pos.Y)
+	end)
+end
+
+---------------------------------------------------------------- 15. SETTINGS TAB (Bottom Pinned)
+do
+	local settingsPage = Hub.addPage("Settings", true)
+	Hub.addSection(settingsPage, "3D Preview & Interface")
+	Hub.addToggle(settingsPage, "3D Preview", true, function(on)
+		State.preview3DEnabled = on
+		if not on then espCtrl.setVisible(false) espCtrl.clear() end
+		return State.preview3DEnabled
+	end, false)
+
+	Hub.addToggle(settingsPage, "Node View Allowed", true, function(on)
+		State.nodeViewAllowed = on
+		if not on and nodeViewObj then
+			nodeViewObj.on = false
+			if setNodeViewVisual then setNodeViewVisual(false) end
+			Views.update(nodeViewObj)
+		end
+		return State.nodeViewAllowed
+	end, false)
+
+	local corners = { "Top Left", "Top Right", "Bottom Left", "Bottom Right" }
+	Hub.addCycle(settingsPage, "3D Preview Corner", corners, function(chosen) espCtrl.setCorner(chosen) end)
+
+	Hub.addCycle(settingsPage, "Menu Size", { "Normal", "Compact" }, function(chosen)
+		Hub.sizeChoice = chosen == "Normal" and 1 or 0.82
+		Hub.setOpen(true)
+	end)
+
+	Hub.addKeybind(settingsPage, "Toggle Menu Key", "+ / =", function(key, btn)
+		if not key then
+			State.toggleMenuKey = Enum.KeyCode.Equals
+			btn.Text = "+ / ="
+		else
+			State.toggleMenuKey = key
+			btn.Text = (key == Enum.KeyCode.Equals) and "+ / =" or key.Name
+		end
+	end)
+
+	Hub.addSection(settingsPage, "Custom Cursor")
+	Hub.addToggle(settingsPage, "Custom Cursor", false, function(on)
+		State.customCursorOn = on
+		CursorCtrl.refresh()
+		return State.customCursorOn
+	end, false)
+
+	Hub.addCycle(settingsPage, "Cursor Style", { "Small Dot", "Mouse Arrow", "Crosshair", "Ring" }, function(chosen)
+		State.cursorStyle = chosen
+		CursorCtrl.refresh()
+	end)
+
+	local CURSOR_COLORS = {
+		{ "White", Color3.fromRGB(238, 238, 242) },
+		{ "Red", Color3.fromRGB(235, 95, 105) },
+		{ "Green", Color3.fromRGB(95, 220, 140) },
+		{ "Cyan", Color3.fromRGB(90, 210, 240) },
+		{ "Blue", Color3.fromRGB(100, 150, 250) },
+		{ "Amber", Color3.fromRGB(240, 190, 85) },
+		{ "Purple", Color3.fromRGB(185, 120, 245) },
+		{ "Pink", Color3.fromRGB(245, 125, 195) },
+	}
+	local colorIdx = 1
+	Hub.addButton(settingsPage, "Cursor Color", CURSOR_COLORS[1][1], function(valLabel)
+		colorIdx = (colorIdx % #CURSOR_COLORS) + 1
+		local pair = CURSOR_COLORS[colorIdx]
+		State.cursorColor = pair[2]
+		valLabel.Text = pair[1]
+		valLabel.TextColor3 = pair[2]
+		CursorCtrl.refresh()
+	end)
+end
+
+Hub.showPage("Home")
+Hub.setOpen(true)
