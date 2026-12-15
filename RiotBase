@@ -1,5 +1,8 @@
+
+
 -- RIOT (LocalScript) - put in StarterPlayer > StarterPlayerScripts
--- Modular, all-black & dark-grey admin/utility hub with 3D Previews, Verified Games, Executor, and Dex Explorer.
+-- Modular, all-black & dark-grey admin/utility hub with 3D Previews, Verified Games, Executor, Dex Explorer,
+-- and automatic Game-Name Detection + GitHub Repo Profile Loader.
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
@@ -9,6 +12,8 @@ local Lighting = game:GetService("Lighting")
 local LocalizationService = game:GetService("LocalizationService")
 local GroupService = game:GetService("GroupService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local MarketplaceService = game:GetService("MarketplaceService")
+local HttpService = game:GetService("HttpService")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
@@ -20,15 +25,27 @@ local CONFIG = {
 	Width = 600,
 	Height = 390,
 	ToggleHideKey = { [Enum.KeyCode.Equals] = true, [Enum.KeyCode.Plus] = true, [Enum.KeyCode.KeypadPlus] = true },
-	-- Folders checked by Home's "Overall" status (leave empty {} to always show "Operational")
+	-- GitHub raw URL & optional repo API for auto-detecting game profiles
+	GitHubRawUrl = "https://raw.githubusercontent.com/iam999/Riot/refs/heads/main/RiotBase",
+	GitHubApiUrl = "https://api.github.com/repos/iam999/Riot/contents",
+	-- Folders checked by Home's "Overall" status (overridden automatically if a matching game profile is found)
 	RequiredFolders = {},
-	-- Default folder for the Items tab 3D viewer/ESP
+	-- Default folder for the Items tab 3D viewer/ESP (overridden automatically by matching profile)
 	ItemsFolder = "Items",
 	-- Link copied by the "Copy Games List Link" button in Verified Games
 	GamesListUrl = "https://github.com/iam999/Riot",
-	-- Optional list of verified games to display in the Verified Games tab
+	-- Built-in keyword profiles (used as fallback or alongside GitHub profiles)
+	-- Match checks if the keyword appears anywhere in the current game's name (case-insensitive)
+	GameProfiles = {
+		{
+			keyword = "degrade",
+			subtitle = "DEGRADE EDITION",
+			itemsFolder = "WorldLoot",
+			requiredFolders = { "Boats", "Animals", "Bushes", "Deployables", "Rocks", "WorldLoot", "Scientists" },
+		},
+	},
 	VerifiedGames = {
-		{ name = "Check The List ^^", owner = "BigSigma42" },
+		{ name = "Main Game", owner = "BigSigma42" },
 	},
 }
 
@@ -49,6 +66,109 @@ local THEME = {
 	RED = Color3.fromRGB(235, 95, 105),
 	AMBER = Color3.fromRGB(240, 190, 85),
 }
+
+---------------------------------------------------------------- 1B. GAME DETECTION & GITHUB LOADER
+local DetectedGame = {
+	name = "Unknown Game",
+	matchedKeyword = "Default",
+	source = "Local",
+	remoteScriptUrl = nil,
+}
+
+do
+	local okInfo, info = pcall(function()
+		return MarketplaceService:GetProductInfo(game.PlaceId)
+	end)
+	if okInfo and info and info.Name then
+		DetectedGame.name = info.Name
+	end
+
+	local function fetchUrl(url)
+		-- 1. Try executor-style game:HttpGet if available
+		local okHttp, res = pcall(function()
+			if typeof(game.HttpGet) == "function" then
+				return game:HttpGet(url)
+			end
+			return nil
+		end)
+		if okHttp and type(res) == "string" and #res > 0 then
+			return res
+		end
+
+		-- 2. Try optional ServerScriptService bridge (RemoteFunction named "RiotHttpGet" in ReplicatedStorage)
+		local bridge = ReplicatedStorage:FindFirstChild("RiotHttpGet")
+		if bridge and bridge:IsA("RemoteFunction") then
+			local okBridge, body = pcall(function()
+				return bridge:InvokeServer(url)
+			end)
+			if okBridge and type(body) == "string" and #body > 0 then
+				return body
+			end
+		end
+
+		return nil
+	end
+
+	local lowerGameName = string.lower(DetectedGame.name)
+
+	-- Check local GameProfiles first
+	for _, profile in ipairs(CONFIG.GameProfiles) do
+		if profile.keyword and string.find(lowerGameName, string.lower(profile.keyword), 1, true) then
+			DetectedGame.matchedKeyword = profile.keyword
+			DetectedGame.source = "Built-in Profile"
+			if profile.subtitle then CONFIG.Subtitle = profile.subtitle end
+			if profile.itemsFolder then CONFIG.ItemsFolder = profile.itemsFolder end
+			if profile.requiredFolders then CONFIG.RequiredFolders = profile.requiredFolders end
+			break
+		end
+	end
+
+	-- Try fetching GitHub repo file list & RiotBase config
+	local apiRaw = fetchUrl(CONFIG.GitHubApiUrl)
+	if apiRaw then
+		local okJson, files = pcall(function()
+			return HttpService:JSONDecode(apiRaw)
+		end)
+		if okJson and type(files) == "table" then
+			for _, file in ipairs(files) do
+				if type(file) == "table" and type(file.name) == "string" then
+					local fnameLower = string.lower(file.name)
+					-- Match if any word in the game name matches a file in the GitHub repo (excluding RiotBase/README)
+					if fnameLower ~= "riotbase" and fnameLower ~= "readme.md" then
+						local cleanWord = fnameLower:gsub("%.%w+$", "")
+						if #cleanWord >= 3 and string.find(lowerGameName, cleanWord, 1, true) then
+							DetectedGame.matchedKeyword = file.name
+							DetectedGame.source = "GitHub Repo"
+							DetectedGame.remoteScriptUrl = file.download_url
+							CONFIG.Subtitle = string.upper(cleanWord) .. " EDITION"
+							break
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- Also try reading RiotBase if it's JSON (e.g. { "profiles": [ ... ] })
+	local baseRaw = fetchUrl(CONFIG.GitHubRawUrl)
+	if baseRaw then
+		local okBase, data = pcall(function()
+			return HttpService:JSONDecode(baseRaw)
+		end)
+		if okBase and type(data) == "table" and type(data.profiles) == "table" then
+			for _, profile in ipairs(data.profiles) do
+				if profile.keyword and string.find(lowerGameName, string.lower(profile.keyword), 1, true) then
+					DetectedGame.matchedKeyword = profile.keyword
+					DetectedGame.source = "GitHub RiotBase"
+					if profile.subtitle then CONFIG.Subtitle = profile.subtitle end
+					if profile.itemsFolder then CONFIG.ItemsFolder = profile.itemsFolder end
+					if profile.requiredFolders then CONFIG.RequiredFolders = profile.requiredFolders end
+					break
+				end
+			end
+		end
+	end
+end
 
 ---------------------------------------------------------------- 2. UI & ANIMATION HELPERS
 local UI = {}
@@ -228,7 +348,6 @@ function Utils.cameraDistance(size, fovDeg)
 	return math.max((maxDim * 0.5) / math.tan(halfFov) * 1.45, 3.2)
 end
 
--- Attempts clipboard copy if supported, otherwise selects text in a fallback TextBox
 function Utils.copyText(text, fallbackBox)
 	local clipFn = (typeof(setclipboard) == "function" and setclipboard)
 		or (typeof(toclipboard) == "function" and toclipboard)
@@ -432,6 +551,7 @@ do
 		Font = Enum.Font.GothamBold,
 		TextSize = 10,
 		TextColor3 = THEME.MUTED,
+		TextTruncate = Enum.TextTruncate.AtEnd,
 		ZIndex = 4,
 	}, sidebar)
 	UI.make("Frame", {
@@ -551,7 +671,7 @@ function Hub.showPage(name)
 			tab.Indicator.Visible = true
 			tab.Indicator.Size = UDim2.fromOffset(3, 0)
 			tab.Indicator.Position = UDim2.fromOffset(0, 17)
-			UI.tween(tab.Indicator, 0.22, { Size = UDim2.fromOffset(3, 18), Position = UDim2.fromOffset(0, 8) }, Enum.EasingStyle.Back)
+			UI.tween(tab.Indicator, 0.22, { Size = UDim2.fromOffset(3, 18), Position = UDim2.fromOffset(0, 7) }, Enum.EasingStyle.Back)
 		else
 			tab.Indicator.Visible = false
 		end
@@ -1098,7 +1218,6 @@ do
 	local regionTile = statTile("Your Region", "...", 5)
 	local creatorTile = statTile("Creator", "...", 6)
 
-	-- Bottom footer description
 	Hub.order += 1
 	UI.label("BigSigma42 smiles upon you!", {
 		Size = UDim2.new(1, 0, 0, 22),
@@ -1458,7 +1577,6 @@ do
 	end
 	Hub.addButton(gamePage, "Reset Character", "Run", resetChar)
 
-	-- Command Executor inside Game Tab
 	Hub.addSection(gamePage, "Executor")
 	Hub.order += 1
 	local execBox = UI.round(UI.make("TextBox", {
@@ -1514,6 +1632,12 @@ end
 do
 	local gamesPage = Hub.addPage("Verified Games")
 
+	Hub.addSection(gamesPage, "Current Detection")
+	Hub.addButton(gamesPage, "Game: " .. DetectedGame.name, DetectedGame.matchedKeyword, function(valLabel)
+		valLabel.Text = DetectedGame.source
+		valLabel.TextColor3 = THEME.GREEN
+	end)
+
 	Hub.addSection(gamesPage, "Games List")
 	Hub.order += 1
 	local linkBox = UI.round(UI.make("TextBox", {
@@ -1559,9 +1683,7 @@ do
 	local dexPage = Hub.addPage("Dex")
 
 	local ROOTS = { workspace, Players, ReplicatedStorage, Lighting, playerGui }
-	local currentNode = nil -- nil means root list
-	local selectedNode = nil
-	local searchFilter = ""
+	local currentNode, selectedNode, searchFilter = nil, nil, ""
 
 	Hub.addSection(dexPage, "Explorer")
 	Hub.order += 1
@@ -1612,7 +1734,6 @@ do
 	UI.stroke(searchBox, THEME.BORDER, 1, 0.3)
 	UI.make("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, searchBox)
 
-	-- Inspector Bar
 	Hub.order += 1
 	local inspector = UI.round(UI.make("Frame", {
 		Size = UDim2.new(1, 0, 0, 46),
@@ -1672,7 +1793,7 @@ do
 				or string.find(string.lower(child.ClassName), q, 1, true)
 			if match then
 				shownCount += 1
-				if shownCount > 80 then break end -- keep UI snappy
+				if shownCount > 80 then break end
 				local childCount = #child:GetChildren()
 				local rightStr = childCount > 0 and string.format("%s (%d) >", child.ClassName, childCount) or child.ClassName
 				local _, rowBtn = Hub.addButton(dexPage, child.Name, rightStr, function()
