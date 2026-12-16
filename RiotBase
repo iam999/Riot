@@ -2,7 +2,13 @@
 -- Modular, customizable dark admin/utility hub with animated pop-out UI,
 -- 3D Player Preview, Full Studio-style Dex Explorer & Properties,
 -- interactive Color Wheel + RGB Mode, cross-game persistent theme/settings saving,
--- and GitHub Auto-Switcher.
+-- GitHub Auto-Switcher, Verified Games list, and Force Load version selector.
+
+-- Tear down any previously running RIOT instance first
+local sharedEnv = (typeof(getgenv) == "function" and getgenv()) or _G
+if type(sharedEnv.RIOT_Teardown) == "function" then
+	pcall(sharedEnv.RIOT_Teardown)
+end
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
@@ -23,6 +29,58 @@ local TextChatService = game:GetService("TextChatService")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
+
+-- Lifecycle & connection tracker so Force Load / re-runs completely delete the old instance
+local HubAlive = true
+local ActiveConnections = {}
+local function trackConn(conn)
+	if conn then
+		table.insert(ActiveConnections, conn)
+	end
+	return conn
+end
+
+local CleanupHooks = {}
+local function onCleanup(fn)
+	table.insert(CleanupHooks, fn)
+end
+
+local function destroySelfInstance()
+	if not HubAlive then return end
+	HubAlive = false
+
+	for _, fn in ipairs(CleanupHooks) do
+		pcall(fn)
+	end
+	table.clear(CleanupHooks)
+
+	for _, conn in ipairs(ActiveConnections) do
+		pcall(function() conn:Disconnect() end)
+	end
+	table.clear(ActiveConnections)
+
+	pcall(function()
+		UserInputService.MouseIconEnabled = true
+	end)
+
+	for _, container in ipairs({ playerGui, game:GetService("CoreGui") }) do
+		pcall(function()
+			for _, child in ipairs(container:GetChildren()) do
+				if child.Name == "RIOTHub" then
+					child:Destroy()
+				end
+			end
+		end)
+	end
+
+	pcall(function()
+		if script and script.Parent then
+			script:Destroy()
+		end
+	end)
+end
+
+sharedEnv.RIOT_Teardown = destroySelfInstance
 
 ---------------------------------------------------------------- 1. THEME, CONFIG & CROSS-GAME SAVE
 local CONFIG = {
@@ -117,7 +175,7 @@ local CURSOR_COLORS = {
 	{ "Pink", Color3.fromRGB(245, 125, 195) },
 }
 
----------------------------------------------------------------- 1B. GAME DETECTION & GITHUB AUTO-SWITCHER
+---------------------------------------------------------------- 1B. GAME DETECTION, GITHUB VERSIONS & AUTO-SWITCHER
 local DetectedGame = {
 	name = "Unknown Game",
 	matchedKeyword = "Default",
@@ -125,36 +183,93 @@ local DetectedGame = {
 	remoteScriptUrl = nil,
 }
 
+local GitHubVersions = {}
+
+local function fetchUrl(url)
+	local okHttp, res = pcall(function()
+		if typeof(game.HttpGet) == "function" then
+			return game:HttpGet(url)
+		end
+		return nil
+	end)
+	if okHttp and type(res) == "string" and #res > 0 then
+		return res
+	end
+
+	local bridge = ReplicatedStorage:FindFirstChild("RiotHttpGet")
+	if bridge and bridge:IsA("RemoteFunction") then
+		local okBridge, body = pcall(function()
+			return bridge:InvokeServer(url)
+		end)
+		if okBridge and type(body) == "string" and #body > 0 then
+			return body
+		end
+	end
+
+	return nil
+end
+
+local function fetchGitHubVersions()
+	local list = {}
+	local apiRaw = fetchUrl(CONFIG.GitHubApiUrl)
+	if apiRaw then
+		local okJson, files = pcall(function()
+			return HttpService:JSONDecode(apiRaw)
+		end)
+		if okJson and type(files) == "table" then
+			for _, file in ipairs(files) do
+				if type(file) == "table" and type(file.name) == "string" and file.type == "file" then
+					local fnameLower = string.lower(file.name)
+					if fnameLower ~= "readme.md" and fnameLower ~= ".gitignore" and fnameLower ~= "license" then
+						local rawUrl = file.download_url
+							or ("https://raw.githubusercontent.com/iam999/Riot/refs/heads/main/" .. HttpService:UrlEncode(file.name):gsub("+", "%%20"))
+						table.insert(list, {
+							name = file.name,
+							url = rawUrl,
+							size = file.size or 0,
+						})
+					end
+				end
+			end
+		end
+	end
+	table.sort(list, function(a, b)
+		return string.lower(a.name) < string.lower(b.name)
+	end)
+	GitHubVersions = list
+	return list
+end
+
+local function unloadAndExecuteRemote(versionEntry)
+	if not versionEntry or not versionEntry.url then
+		return false, "Missing URL"
+	end
+	local remoteCode = fetchUrl(versionEntry.url)
+	if not remoteCode or #remoteCode == 0 then
+		return false, "Fetch failed"
+	end
+	local loadFn = typeof(loadstring) == "function" and loadstring or nil
+	if not loadFn then
+		return false, "loadstring unavailable"
+	end
+	local compiled, compileErr = loadFn(remoteCode)
+	if not compiled then
+		warn("[RIOT] Compile error (" .. tostring(versionEntry.name) .. "): " .. tostring(compileErr))
+		return false, "Compile error"
+	end
+
+	-- Completely delete current UI, connections, highlights, and script, then launch selected version
+	destroySelfInstance()
+	task.defer(compiled)
+	return true, "Loaded"
+end
+
 do
 	local okInfo, info = pcall(function()
 		return MarketplaceService:GetProductInfo(game.PlaceId)
 	end)
 	if okInfo and info and info.Name then
 		DetectedGame.name = info.Name
-	end
-
-	local function fetchUrl(url)
-		local okHttp, res = pcall(function()
-			if typeof(game.HttpGet) == "function" then
-				return game:HttpGet(url)
-			end
-			return nil
-		end)
-		if okHttp and type(res) == "string" and #res > 0 then
-			return res
-		end
-
-		local bridge = ReplicatedStorage:FindFirstChild("RiotHttpGet")
-		if bridge and bridge:IsA("RemoteFunction") then
-			local okBridge, body = pcall(function()
-				return bridge:InvokeServer(url)
-			end)
-			if okBridge and type(body) == "string" and #body > 0 then
-				return body
-			end
-		end
-
-		return nil
 	end
 
 	local lowerGameName = string.lower(DetectedGame.name)
@@ -170,51 +285,28 @@ do
 		end
 	end
 
-	local apiRaw = fetchUrl(CONFIG.GitHubApiUrl)
-	if apiRaw then
-		local okJson, files = pcall(function()
-			return HttpService:JSONDecode(apiRaw)
-		end)
-		if okJson and type(files) == "table" then
-			for _, file in ipairs(files) do
-				if type(file) == "table" and type(file.name) == "string" then
-					local fnameLower = string.lower(file.name)
-					if fnameLower ~= "riotbase" and fnameLower ~= "readme.md" then
-						local cleanWord = fnameLower:gsub("%.%w+$", "")
-						if #cleanWord >= 3 and string.find(lowerGameName, cleanWord, 1, true) then
-							DetectedGame.matchedKeyword = file.name
-							DetectedGame.source = "GitHub Repo"
-							DetectedGame.remoteScriptUrl = file.download_url
-								or ("https://raw.githubusercontent.com/iam999/Riot/refs/heads/main/" .. HttpService:UrlEncode(file.name):gsub("+", "%%20"))
-							CONFIG.Subtitle = string.upper(cleanWord) .. " EDITION"
-							break
-						end
-					end
-				end
+	local versions = fetchGitHubVersions()
+	for _, file in ipairs(versions) do
+		local fnameLower = string.lower(file.name)
+		if fnameLower ~= "riotbase" then
+			local cleanWord = fnameLower:gsub("%.%w+$", "")
+			if #cleanWord >= 3 and string.find(lowerGameName, cleanWord, 1, true) then
+				DetectedGame.matchedKeyword = file.name
+				DetectedGame.source = "GitHub Repo"
+				DetectedGame.remoteScriptUrl = file.url
+				CONFIG.Subtitle = string.upper(cleanWord) .. " EDITION"
+				break
 			end
 		end
 	end
 
 	if DetectedGame.remoteScriptUrl then
-		local remoteCode = fetchUrl(DetectedGame.remoteScriptUrl)
-		if remoteCode and #remoteCode > 0 then
-			local loadFn = typeof(loadstring) == "function" and loadstring or nil
-			if loadFn then
-				local compiled, compileErr = loadFn(remoteCode)
-				if compiled then
-					local existingGui = playerGui:FindFirstChild("RIOTHub")
-					if existingGui then existingGui:Destroy() end
-					task.spawn(compiled)
-					pcall(function()
-						if script and script.Parent then script:Destroy() end
-					end)
-					return
-				else
-					warn("[RIOT] Failed to compile remote script (" .. DetectedGame.remoteScriptUrl .. "): " .. tostring(compileErr))
-				end
-			else
-				warn("[RIOT] Matched " .. DetectedGame.remoteScriptUrl .. ", but loadstring() is unavailable on this client.")
-			end
+		local okSwitch = unloadAndExecuteRemote({
+			name = DetectedGame.matchedKeyword,
+			url = DetectedGame.remoteScriptUrl,
+		})
+		if okSwitch then
+			return
 		end
 	end
 
@@ -334,15 +426,15 @@ function UI.attachDrag(handle, targetFrame)
 	handle.InputBegan:Connect(function(input)
 		if isPress(input) then dragging, dragStart, startPos = true, input.Position, targetFrame.Position end
 	end)
-	UserInputService.InputChanged:Connect(function(input)
+	trackConn(UserInputService.InputChanged:Connect(function(input)
 		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
 			local d = input.Position - dragStart
 			targetFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
 		end
-	end)
-	UserInputService.InputEnded:Connect(function(input)
+	end))
+	trackConn(UserInputService.InputEnded:Connect(function(input)
 		if isPress(input) then dragging = false end
-	end)
+	end))
 end
 
 ---------------------------------------------------------------- 3. SHARED UTILITIES & 3D CLONING
@@ -572,7 +664,8 @@ Persistence.load()
 -- Live RGB Mode loop (cycles Hue smoothly across any parts toggled to RGB)
 local CUSTOMIZABLE_KEYS = { "SHADOW", "BG", "SIDEBAR", "SURFACE", "BORDER", "BORDER_BRIGHT", "TEXT", "MUTED", "ACCENT" }
 local rgbHue = 0
-RunService.RenderStepped:Connect(function(dt)
+trackConn(RunService.RenderStepped:Connect(function(dt)
+	if not HubAlive then return end
 	local anyRgb = RgbAllEnabled
 	if not anyRgb then
 		for _ in pairs(RgbParts) do anyRgb = true break end
@@ -589,7 +682,7 @@ RunService.RenderStepped:Connect(function(dt)
 		end
 	end
 	applyThemeRefresh()
-end)
+end))
 
 local Views = { list = {} }
 do
@@ -715,8 +808,15 @@ do
 		end, cfg
 	end
 
+	onCleanup(function()
+		for _, v in ipairs(Views.list) do
+			v.on = false
+			Views.update(v)
+		end
+	end)
+
 	task.spawn(function()
-		while true do
+		while HubAlive do
 			for _, v in ipairs(Views.list) do
 				if v.on then Views.update(v) end
 			end
@@ -731,7 +831,10 @@ local function resetCameraToSelf()
 	if hum then workspace.CurrentCamera.CameraSubject = hum end
 end
 
-RunService.RenderStepped:Connect(function()
+onCleanup(resetCameraToSelf)
+
+trackConn(RunService.RenderStepped:Connect(function()
+	if not HubAlive then return end
 	local subj = State.spectateTarget
 	if not subj then return end
 	if typeof(subj) == "Instance" and subj:IsA("Player") then
@@ -744,7 +847,7 @@ RunService.RenderStepped:Connect(function()
 	else
 		resetCameraToSelf()
 	end
-end)
+end))
 
 ---------------------------------------------------------------- 5. WINDOW & NAVIGATION FRAMEWORK
 local gui = UI.make("ScreenGui", {
@@ -883,7 +986,7 @@ do
 			UI.tween(dropShadow, 0.16, { BackgroundTransparency = 1 })
 			UI.tween(winScale, 0.2, { Scale = targetScale * 0.82 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
 			task.delay(0.19, function()
-				if not Hub.isOpen then
+				if not Hub.isOpen and HubAlive then
 					winScale.Scale = 0
 					holder.Visible = false
 				end
@@ -1215,7 +1318,8 @@ local function isToggleKeyPressed(keyCode)
 	return false
 end
 
-UserInputService.InputBegan:Connect(function(input)
+trackConn(UserInputService.InputBegan:Connect(function(input)
+	if not HubAlive then return end
 	if input.UserInputType ~= Enum.UserInputType.Keyboard or UserInputService:GetFocusedTextBox() then return end
 	if State.listeningBind then
 		local key = input.KeyCode ~= Enum.KeyCode.Backspace and input.KeyCode or nil
@@ -1240,7 +1344,7 @@ UserInputService.InputBegan:Connect(function(input)
 	for _, item in ipairs(State.binds) do
 		if item.key == input.KeyCode then item.run() end
 	end
-end)
+end))
 
 ---------------------------------------------------------------- 6. 3D PLAYER PREVIEW CARD
 local espCtrl = {}
@@ -1309,7 +1413,7 @@ do
 			UI.tween(espScale, 0.28, { Scale = 1 }, Enum.EasingStyle.Back)
 		else
 			UI.tween(espScale, 0.18, { Scale = 0 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
-			task.delay(0.18, function() if not shown then espHolder.Visible = false end end)
+			task.delay(0.18, function() if not shown and HubAlive then espHolder.Visible = false end end)
 		end
 	end
 
@@ -1337,7 +1441,8 @@ do
 	end
 	espCtrl.setCorner(State.previewCorner)
 
-	RunService.RenderStepped:Connect(function(dt)
+	trackConn(RunService.RenderStepped:Connect(function(dt)
+		if not HubAlive then return end
 		if not State.playerEspOn or not State.preview3DEnabled then
 			espCtrl.setVisible(false)
 			espCtrl.clear()
@@ -1404,7 +1509,7 @@ do
 			angle = (angle + dt * 0.75) % (math.pi * 2)
 			cam.CFrame = CFrame.lookAt(Vector3.new(math.sin(angle) * dist, dist * 0.22, math.cos(angle) * dist), Vector3.zero)
 		end
-	end)
+	end))
 end
 
 ---------------------------------------------------------------- 7. COLOR WHEEL + RGB MODE THEME CUSTOMIZER POPOUT
@@ -1448,7 +1553,6 @@ do
 	custClose.MouseEnter:Connect(function() UI.tween(custClose, 0.14, { BackgroundTransparency = 0, TextColor3 = THEME.RED }) end)
 	custClose.MouseLeave:Connect(function() UI.tween(custClose, 0.14, { BackgroundTransparency = 1, TextColor3 = THEME.MUTED }) end)
 
-	-- Interactive Color Wheel / SV Picker + Rainbow Hue Slider
 	local pickerCard = UI.round(UI.make("Frame", {
 		Size = UDim2.new(1, -16, 0, 146), Position = UDim2.fromOffset(8, 38),
 		BackgroundColor3 = THEME.SIDEBAR, BorderSizePixel = 0, ZIndex = 32,
@@ -1470,7 +1574,6 @@ do
 		TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 33,
 	}, pickerCard, "MUTED")
 
-	-- 2D Saturation (X) x Value (Y) Square
 	local svBox = UI.round(UI.make("TextButton", {
 		Size = UDim2.fromOffset(186, 86), Position = UDim2.fromOffset(10, 26),
 		BackgroundColor3 = Color3.fromHSV(curH, 1, 1),
@@ -1506,7 +1609,6 @@ do
 	}, svBox), 5)
 	UI.stroke(svCursor, Color3.new(1, 1, 1), 1.6, 0)
 
-	-- Vertical Rainbow Hue Bar
 	local hueBar = UI.round(UI.make("TextButton", {
 		Size = UDim2.fromOffset(22, 86), Position = UDim2.fromOffset(204, 26),
 		BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, Text = "", AutoButtonColor = false, ZIndex = 33,
@@ -1532,7 +1634,6 @@ do
 	}, hueBar), 2)
 	UI.stroke(hueCursor, Color3.new(0, 0, 0), 1, 0.1)
 
-	-- Right side of picker: Live Preview Swatch + Part RGB Toggle + All-RGB Toggle
 	local liveSwatch = UI.round(UI.make("Frame", {
 		Size = UDim2.fromOffset(78, 32), Position = UDim2.fromOffset(234, 26),
 		BackgroundColor3 = THEME[activeKey], BorderSizePixel = 0, ZIndex = 33,
@@ -1553,7 +1654,6 @@ do
 	}, pickerCard), 5)
 	UI.animateButton(allRgbBtn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS)
 
-	-- RGB input box at bottom of picker
 	local hexBox = UI.round(UI.make("TextBox", {
 		Size = UDim2.new(1, -20, 0, 22), Position = UDim2.fromOffset(10, 118),
 		BackgroundColor3 = THEME.BG, Text = "",
@@ -1646,17 +1746,17 @@ do
 			updateHueFromInput(input.Position)
 		end
 	end)
-	UserInputService.InputChanged:Connect(function(input)
+	trackConn(UserInputService.InputChanged:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
 			if draggingSV then updateSVFromInput(input.Position) end
 			if draggingHue then updateHueFromInput(input.Position) end
 		end
-	end)
-	UserInputService.InputEnded:Connect(function(input)
+	end))
+	trackConn(UserInputService.InputEnded:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			draggingSV, draggingHue = false, false
 		end
-	end)
+	end))
 
 	hexBox.FocusLost:Connect(function(enter)
 		if not enter then return end
@@ -1735,13 +1835,13 @@ do
 		end)
 	end
 
-	RunService.RenderStepped:Connect(function()
-		if not custHolder.Visible then return end
+	trackConn(RunService.RenderStepped:Connect(function()
+		if not HubAlive or not custHolder.Visible then return end
 		liveSwatch.BackgroundColor3 = THEME[activeKey]
 		for _, item in ipairs(partRows) do
 			item.swatch.BackgroundColor3 = THEME[item.key]
 		end
-	end)
+	end))
 
 	local resetThemeBtn = UI.round(UI.make("TextButton", {
 		Size = UDim2.new(0.48, -10, 0, 32), Position = UDim2.new(0, 10, 1, -40),
@@ -1764,7 +1864,7 @@ do
 		applyThemeRefresh()
 		syncPickerToKey(activeKey, THEME_PARTS[1].label)
 		resetThemeBtn.Text = "Reset ✓"
-		task.delay(1, function() resetThemeBtn.Text = "Reset Default" end)
+		task.delay(1, function() if HubAlive then resetThemeBtn.Text = "Reset Default" end end)
 	end)
 
 	saveThemeBtn.Activated:Connect(function()
@@ -1772,8 +1872,10 @@ do
 		saveThemeBtn.Text = ok and "Saved Globally!" or msg
 		saveThemeBtn.TextColor3 = ok and THEME.GREEN or THEME.AMBER
 		task.delay(1.4, function()
-			saveThemeBtn.Text = "Save Theme"
-			saveThemeBtn.TextColor3 = THEME.GREEN
+			if HubAlive then
+				saveThemeBtn.Text = "Save Theme"
+				saveThemeBtn.TextColor3 = THEME.GREEN
+			end
 		end)
 	end)
 
@@ -1790,7 +1892,7 @@ do
 		custOpen = false
 		UI.tween(custScale, 0.16, { Scale = 0 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
 		task.delay(0.16, function()
-			if not custOpen then custHolder.Visible = false end
+			if not custOpen and HubAlive then custHolder.Visible = false end
 		end)
 	end
 
@@ -1872,25 +1974,26 @@ do
 
 	task.spawn(function()
 		local ok, img = pcall(Players.GetUserThumbnailAsync, Players, player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size420x420)
-		if ok then avatar.Image = img end
+		if ok and HubAlive then avatar.Image = img end
 	end)
 	task.spawn(function()
 		local ok, name = pcall(function()
 			if game.CreatorType == Enum.CreatorType.Group then return GroupService:GetGroupInfoAsync(game.CreatorId).Name end
 			return Players:GetNameFromUserIdAsync(game.CreatorId)
 		end)
-		creatorTile.Text = ok and name or "Unpublished"
+		if HubAlive then creatorTile.Text = ok and name or "Unpublished" end
 	end)
 	task.spawn(function()
 		local ok, code = pcall(LocalizationService.GetCountryRegionForPlayerAsync, LocalizationService, player)
-		regionTile.Text = ok and code or "Unknown"
+		if HubAlive then regionTile.Text = ok and code or "Unknown" end
 	end)
 
 	local frames = 0
-	RunService.RenderStepped:Connect(function() frames += 1 end)
+	trackConn(RunService.RenderStepped:Connect(function() frames += 1 end))
 	task.spawn(function()
-		while true do
+		while HubAlive do
 			task.wait(1)
+			if not HubAlive then break end
 			fpsTile.Text, frames = tostring(frames), 0
 			local t = math.floor(time())
 			uptimeTile.Text = string.format("%02d:%02d:%02d", t // 3600, t // 60 % 60, t % 60)
@@ -2029,12 +2132,13 @@ do
 	nextBtn.Activated:Connect(function() showItemAt(1) end)
 	Hub.addButton(itemsPage, "Refresh Item List", "Refresh", function() showItemAt(0) end)
 
-	RunService.RenderStepped:Connect(function(dt)
+	trackConn(RunService.RenderStepped:Connect(function(dt)
+		if not HubAlive then return end
 		if Hub.currentPage == "Items" and State.preview3DEnabled and itemClone then
 			itemAngle = (itemAngle + dt * 0.7) % (math.pi * 2)
 			itemCam.CFrame = CFrame.lookAt(Vector3.new(math.sin(itemAngle) * itemDist, itemDist * 0.35, math.cos(itemAngle) * itemDist), Vector3.zero)
 		end
-	end)
+	end))
 end
 
 ---------------------------------------------------------------- 10. PLAYERS TAB
@@ -2086,11 +2190,12 @@ do
 			end
 		end
 	end
-	Players.PlayerAdded:Connect(function() rebuildPlayerRows() end)
-	Players.PlayerRemoving:Connect(function(other)
+	trackConn(Players.PlayerAdded:Connect(function() if HubAlive then rebuildPlayerRows() end end))
+	trackConn(Players.PlayerRemoving:Connect(function(other)
+		if not HubAlive then return end
 		if other == State.spectateTarget then setSpectate(nil) end
 		rebuildPlayerRows(other)
-	end)
+	end))
 	rebuildPlayerRows()
 end
 
@@ -2100,11 +2205,11 @@ do
 
 	local function applyStats(character)
 		local hum = character and character:WaitForChild("Humanoid", 5)
-		if not hum then return end
+		if not hum or not HubAlive then return end
 		if State.stats.speed then hum.WalkSpeed = State.stats.speed end
 		if State.stats.jump then hum.UseJumpPower = true hum.JumpPower = State.stats.jump end
 	end
-	player.CharacterAdded:Connect(applyStats)
+	trackConn(player.CharacterAdded:Connect(applyStats))
 
 	local function setStat(name, val)
 		if name == "fov" then workspace.CurrentCamera.FieldOfView = math.clamp(val, 1, 120)
@@ -2117,32 +2222,44 @@ do
 	Hub.addCycle(gamePage, "Field of View", { 70, 90, 110 }, function(v) setStat("fov", v) end)
 
 	local noclip, changedParts = false, {}
-	RunService.Stepped:Connect(function()
-		if not noclip or not player.Character then return end
+	local function restoreNoclipParts()
+		for part in pairs(changedParts) do
+			if part and part.Parent then part.CanCollide = true end
+		end
+		table.clear(changedParts)
+	end
+	onCleanup(restoreNoclipParts)
+
+	trackConn(RunService.Stepped:Connect(function()
+		if not HubAlive or not noclip or not player.Character then return end
 		for _, part in ipairs(player.Character:GetDescendants()) do
 			if part:IsA("BasePart") and part.CanCollide then
 				changedParts[part] = true
 				part.CanCollide = false
 			end
 		end
-	end)
+	end))
 	local setNoclipVisual = Hub.addToggle(gamePage, "Noclip", false, function(on)
 		noclip = on
-		if not noclip then
-			for part in pairs(changedParts) do if part and part.Parent then part.CanCollide = true end end
-			table.clear(changedParts)
-		end
+		if not noclip then restoreNoclipParts() end
 		return noclip
 	end, true)
 
 	local camSaved
-	Hub.addToggle(gamePage, "Third Person", false, function()
+	local function restoreThirdPerson()
 		if camSaved then
 			player.CameraMinZoomDistance = 0.5
 			player.CameraMaxZoomDistance = camSaved.max
 			player.CameraMinZoomDistance = camSaved.min
 			player.CameraMode = camSaved.mode
 			camSaved = nil
+		end
+	end
+	onCleanup(restoreThirdPerson)
+
+	Hub.addToggle(gamePage, "Third Person", false, function()
+		if camSaved then
+			restoreThirdPerson()
 			return false
 		end
 		camSaved = { mode = player.CameraMode, min = player.CameraMinZoomDistance, max = player.CameraMaxZoomDistance }
@@ -2153,8 +2270,8 @@ do
 	end, true)
 
 	local clickTp = false
-	UserInputService.InputBegan:Connect(function(input, processed)
-		if processed or not clickTp or input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+	trackConn(UserInputService.InputBegan:Connect(function(input, processed)
+		if not HubAlive or processed or not clickTp or input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
 		local pos = input.Position
 		for _, obj in ipairs(playerGui:GetGuiObjectsAtPosition(pos.X, pos.Y)) do
 			if obj:FindFirstAncestor("RIOTHub") then return end
@@ -2167,15 +2284,22 @@ do
 		params.FilterDescendantsInstances = { char }
 		local hit = workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
 		if hit then char:PivotTo(CFrame.new(hit.Position + Vector3.new(0, 3, 0)) * char:GetPivot().Rotation) end
-	end)
+	end))
 	Hub.addToggle(gamePage, "Click to Teleport", false, function(on) clickTp = on return clickTp end, true)
 
 	Hub.addSection(gamePage, "World")
 	local savedLighting
-	local function toggleFullbright()
+	local function restoreLighting()
 		if savedLighting then
 			for k, v in pairs(savedLighting) do Lighting[k] = v end
 			savedLighting = nil
+		end
+	end
+	onCleanup(restoreLighting)
+
+	local function toggleFullbright()
+		if savedLighting then
+			restoreLighting()
 			return false
 		end
 		savedLighting = {}
@@ -2215,10 +2339,7 @@ do
 			if execStatusLbl then execStatusLbl.Text = "Ran: " .. cmd .. " " .. n end
 		elseif cmd == "noclip" then
 			noclip = not noclip
-			if not noclip then
-				for part in pairs(changedParts) do if part and part.Parent then part.CanCollide = true end end
-				table.clear(changedParts)
-			end
+			if not noclip then restoreNoclipParts() end
 			setNoclipVisual(noclip)
 			if execStatusLbl then execStatusLbl.Text = "Noclip: " .. (noclip and "On" or "Off") end
 		elseif cmd == "fullbright" or cmd == "fb" then
@@ -2262,7 +2383,12 @@ do
 		local copied = Utils.copyText(CONFIG.GamesListUrl, linkBox)
 		valLabel.Text = copied and "Copied!" or "Press Ctrl+C"
 		valLabel.TextColor3 = THEME.GREEN
-		task.delay(1.8, function() valLabel.Text = "Copy" UI.tween(valLabel, 0.2, { TextColor3 = THEME.MUTED }) end)
+		task.delay(1.8, function()
+			if HubAlive then
+				valLabel.Text = "Copy"
+				UI.tween(valLabel, 0.2, { TextColor3 = THEME.MUTED })
+			end
+		end)
 	end)
 
 	Hub.addSection(gamesPage, "Verified Experiences")
@@ -2271,11 +2397,203 @@ do
 			valLabel.Text = "Verified ✓"
 			valLabel.TextColor3 = THEME.GREEN
 			task.delay(1.2, function()
-				valLabel.Text = "by " .. (g.owner or "BigSigma42")
-				UI.tween(valLabel, 0.2, { TextColor3 = THEME.MUTED })
+				if HubAlive then
+					valLabel.Text = "by " .. (g.owner or "BigSigma42")
+					UI.tween(valLabel, 0.2, { TextColor3 = THEME.MUTED })
+				end
 			end)
 		end)
 	end
+
+	if #GitHubVersions > 0 then
+		Hub.addSection(gamesPage, "GitHub Repo Editions")
+		for _, ver in ipairs(GitHubVersions) do
+			Hub.addButton(gamesPage, ver.name, "GitHub", function(valLabel)
+				valLabel.Text = "Verified ✓"
+				valLabel.TextColor3 = THEME.GREEN
+				task.delay(1.2, function()
+					if HubAlive then
+						valLabel.Text = "GitHub"
+						UI.tween(valLabel, 0.2, { TextColor3 = THEME.MUTED })
+					end
+				end)
+			end)
+		end
+	end
+end
+
+---------------------------------------------------------------- 12B. FORCE LOAD TAB (GITHUB VERSIONS + CONFIRMATION)
+do
+	local forceLoadPage = Hub.addPage("Force Load")
+
+	local confirmDim = UI.make("Frame", {
+		Name = "ForceLoadConfirmOverlay",
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Color3.new(0, 0, 0),
+		BackgroundTransparency = 0.35,
+		BorderSizePixel = 0,
+		Active = true,
+		Visible = false,
+		ZIndex = 40,
+	}, window)
+
+	local confirmBox = UI.round(UI.make("Frame", {
+		Size = UDim2.fromOffset(310, 152),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		BackgroundColor3 = THEME.BG,
+		BorderSizePixel = 0,
+		Active = true,
+		ZIndex = 41,
+	}, confirmDim), 10)
+	bindTheme(confirmBox, "BackgroundColor3", "BG")
+	UI.stroke(confirmBox, THEME.BORDER_BRIGHT, 1.2, 0.15, "BORDER_BRIGHT")
+	local confirmScale = UI.make("UIScale", { Scale = 1 }, confirmBox)
+
+	UI.label("Are you sure?", {
+		Size = UDim2.new(1, -24, 0, 24),
+		Position = UDim2.fromOffset(12, 14),
+		Font = Enum.Font.GothamBlack,
+		TextSize = 16,
+		TextColor3 = THEME.TEXT,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		ZIndex = 42,
+	}, confirmBox, "TEXT")
+
+	local confirmDescLbl = UI.label("This will delete the current hub and load the selected version.", {
+		Size = UDim2.new(1, -28, 0, 44),
+		Position = UDim2.fromOffset(14, 42),
+		Font = Enum.Font.GothamMedium,
+		TextSize = 12,
+		TextColor3 = THEME.MUTED,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextWrapped = true,
+		ZIndex = 42,
+	}, confirmBox, "MUTED")
+
+	local confirmStatusLbl = UI.label("", {
+		Size = UDim2.new(1, -24, 0, 16),
+		Position = UDim2.fromOffset(12, 86),
+		Font = Enum.Font.GothamBold,
+		TextSize = 11,
+		TextColor3 = THEME.AMBER,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		ZIndex = 42,
+	}, confirmBox)
+
+	local yesBtn = UI.round(UI.make("TextButton", {
+		Text = "Yes",
+		Font = Enum.Font.GothamBold,
+		TextSize = 13,
+		TextColor3 = THEME.GREEN,
+		BackgroundColor3 = THEME.SURFACE,
+		AutoButtonColor = false,
+		BorderSizePixel = 0,
+		Size = UDim2.new(0.5, -18, 0, 34),
+		Position = UDim2.new(0, 12, 1, -46),
+		ZIndex = 42,
+	}, confirmBox), 7)
+	UI.animateButton(yesBtn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(yesBtn, THEME.BORDER_BRIGHT, 1, 0.25, "BORDER_BRIGHT"), "SURFACE")
+
+	local noBtn = UI.round(UI.make("TextButton", {
+		Text = "No",
+		Font = Enum.Font.GothamBold,
+		TextSize = 13,
+		TextColor3 = THEME.RED,
+		BackgroundColor3 = THEME.SURFACE,
+		AutoButtonColor = false,
+		BorderSizePixel = 0,
+		Size = UDim2.new(0.5, -18, 0, 34),
+		Position = UDim2.new(0.5, 6, 1, -46),
+		ZIndex = 42,
+	}, confirmBox), 7)
+	UI.animateButton(noBtn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(noBtn, THEME.BORDER, 1, 0.3, "BORDER"), "SURFACE")
+
+	local pendingVersion = nil
+	local loadingInProgress = false
+
+	local function openConfirmModal(ver)
+		pendingVersion = ver
+		loadingInProgress = false
+		confirmStatusLbl.Text = ""
+		confirmDescLbl.Text = string.format("Delete the current script and load \"%s\"?", ver.name)
+		confirmDim.Visible = true
+		confirmScale.Scale = 0.85
+		UI.tween(confirmScale, 0.22, { Scale = 1 }, Enum.EasingStyle.Back)
+	end
+
+	local function closeConfirmModal()
+		if loadingInProgress then return end
+		pendingVersion = nil
+		confirmDim.Visible = false
+	end
+
+	noBtn.Activated:Connect(closeConfirmModal)
+
+	yesBtn.Activated:Connect(function()
+		if not pendingVersion or loadingInProgress then return end
+		loadingInProgress = true
+		confirmStatusLbl.TextColor3 = THEME.AMBER
+		confirmStatusLbl.Text = "Downloading & switching..."
+		task.spawn(function()
+			local ok, errMsg = unloadAndExecuteRemote(pendingVersion)
+			if not ok and HubAlive then
+				loadingInProgress = false
+				confirmStatusLbl.TextColor3 = THEME.RED
+				confirmStatusLbl.Text = "Failed: " .. tostring(errMsg)
+			end
+		end)
+	end)
+
+	Hub.addSection(forceLoadPage, "GitHub Versions")
+	local versionRowButtons = {}
+
+	local function populateForceLoadVersions()
+		for _, btn in ipairs(versionRowButtons) do
+			if btn and btn.Parent then btn:Destroy() end
+		end
+		table.clear(versionRowButtons)
+
+		if #GitHubVersions == 0 then
+			local _, emptyBtn = Hub.addButton(forceLoadPage, "No versions found (check HTTP)", "Retry", function()
+				fetchGitHubVersions()
+				populateForceLoadVersions()
+			end)
+			table.insert(versionRowButtons, emptyBtn)
+			return
+		end
+
+		for _, ver in ipairs(GitHubVersions) do
+			local isCurrent = (string.lower(ver.name) == string.lower(DetectedGame.matchedKeyword))
+				or (DetectedGame.matchedKeyword == "Default" and string.lower(ver.name) == "riotbase")
+			local tagText = isCurrent and "Current · Select" or "Select"
+			local _, rowBtn = Hub.addButton(forceLoadPage, ver.name, tagText, function()
+				openConfirmModal(ver)
+			end)
+			table.insert(versionRowButtons, rowBtn)
+		end
+	end
+
+	Hub.addButton(forceLoadPage, "Refresh GitHub List", "Refresh", function(valLabel)
+		valLabel.Text = "Fetching..."
+		valLabel.TextColor3 = THEME.AMBER
+		task.spawn(function()
+			fetchGitHubVersions()
+			if not HubAlive then return end
+			populateForceLoadVersions()
+			valLabel.Text = "Updated ✓"
+			valLabel.TextColor3 = THEME.GREEN
+			task.delay(1.2, function()
+				if HubAlive and valLabel and valLabel.Parent then
+					valLabel.Text = "Refresh"
+					UI.tween(valLabel, 0.2, { TextColor3 = THEME.MUTED })
+				end
+			end)
+		end)
+	end)
+
+	Hub.addSection(forceLoadPage, "Available Releases")
+	populateForceLoadVersions()
 end
 
 ---------------------------------------------------------------- 13. FULL DEX TAB (STUDIO EXPLORER + LIVE PROPERTIES)
@@ -2675,6 +2993,7 @@ do
 	arrowLbl.TextStrokeTransparency = 0.15
 
 	function CursorCtrl.refresh()
+		if not HubAlive then return end
 		UserInputService.MouseIconEnabled = not State.customCursorOn
 		cursorHolder.Visible = State.customCursorOn
 		dotFrame.Visible = (State.cursorStyle == "Small Dot")
@@ -2692,11 +3011,11 @@ do
 
 	CursorCtrl.refresh()
 
-	RunService.RenderStepped:Connect(function()
-		if not State.customCursorOn then return end
+	trackConn(RunService.RenderStepped:Connect(function()
+		if not HubAlive or not State.customCursorOn then return end
 		local pos = UserInputService:GetMouseLocation()
 		cursorHolder.Position = UDim2.fromOffset(pos.X, pos.Y)
-	end)
+	end))
 end
 
 ---------------------------------------------------------------- 15. SETTINGS TAB (Bottom Pinned)
@@ -2742,8 +3061,10 @@ do
 			valLabel.Text = ok and "Saved ✓" or msg
 			valLabel.TextColor3 = ok and THEME.GREEN or THEME.AMBER
 			task.delay(1.5, function()
-				valLabel.Text = Persistence.supported and "Save" or "N/A"
-				UI.tween(valLabel, 0.2, { TextColor3 = THEME.MUTED })
+				if HubAlive then
+					valLabel.Text = Persistence.supported and "Save" or "N/A"
+					UI.tween(valLabel, 0.2, { TextColor3 = THEME.MUTED })
+				end
 			end)
 		end
 	)
