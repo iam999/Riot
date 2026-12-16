@@ -1,7 +1,8 @@
 -- RIOT: LifeSteal PVP Edition (LocalScript) - put in StarterPlayer > StarterPlayerScripts
--- Modular, all-black & dark-grey admin/utility hub with LifeSteal PVP features (VL_DropsFX, VL_Bots, VL_Mobs,
--- Live players, Closest Attack 1s + Attack Target popup, Lobby Whitelist, 3D Mob/Drop Teleport + Preview,
--- 3D Player Preview card, Verified Games, Executor, Dex Explorer, and Custom Cursor).
+-- Modular, customizable dark admin/utility hub with animated pop-out UI,
+-- LifeSteal PVP features (VL_DropsFX, VL_Bots, VL_Mobs, Live players, Closest Attack 1s + Attack Target popup,
+-- Lobby Whitelist, 3D Mob/Drop Teleport + Preview), Full Studio-style Dex Explorer & Properties,
+-- interactive Color Wheel + RGB Mode, and cross-game persistent theme/settings saving.
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
@@ -12,16 +13,24 @@ local LocalizationService = game:GetService("LocalizationService")
 local GroupService = game:GetService("GroupService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local MarketplaceService = game:GetService("MarketplaceService")
+local HttpService = game:GetService("HttpService")
+local StarterGui = game:GetService("StarterGui")
+local StarterPack = game:GetService("StarterPack")
+local StarterPlayer = game:GetService("StarterPlayer")
+local Teams = game:GetService("Teams")
+local SoundService = game:GetService("SoundService")
+local TextChatService = game:GetService("TextChatService")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
----------------------------------------------------------------- 1. THEME & CONFIG
+---------------------------------------------------------------- 1. THEME, CONFIG & CROSS-GAME SAVE
 local CONFIG = {
 	Title = "RIOT",
 	Subtitle = "LIFESTEAL PVP",
-	Width = 610,
-	Height = 415,
+	Width = 615,
+	Height = 420,
+	SaveFile = "RIOT_Hub_Profile.json",
 	ToggleHideKey = { [Enum.KeyCode.Equals] = true, [Enum.KeyCode.Plus] = true, [Enum.KeyCode.KeypadPlus] = true },
 	RequiredFolders = { "VL_DropsFX", "VL_Bots", "VL_Mobs" },
 	ItemsFolder = "VL_DropsFX",
@@ -34,7 +43,8 @@ local CONFIG = {
 	},
 }
 
-local THEME = {
+local DEFAULT_THEME = {
+	SHADOW = Color3.fromRGB(0, 0, 0),
 	BG = Color3.fromRGB(10, 10, 12),
 	SIDEBAR = Color3.fromRGB(14, 14, 17),
 	SURFACE = Color3.fromRGB(20, 20, 24),
@@ -49,7 +59,55 @@ local THEME = {
 	PILL_ON = Color3.fromRGB(220, 220, 228),
 	GREEN = Color3.fromRGB(95, 220, 140),
 	RED = Color3.fromRGB(235, 95, 105),
+	DARK_RED = Color3.fromRGB(165, 32, 42),
 	AMBER = Color3.fromRGB(240, 190, 85),
+}
+
+local THEME = {}
+for k, v in pairs(DEFAULT_THEME) do THEME[k] = v end
+
+local RgbParts = {}
+local RgbAllEnabled = false
+
+local ThemeBindings = {}
+local function bindTheme(obj, prop, key)
+	if not obj then return end
+	obj[prop] = THEME[key]
+	table.insert(ThemeBindings, { obj = obj, prop = prop, key = key })
+end
+
+local function shiftColor(c, delta)
+	return Color3.new(
+		math.clamp(c.R + delta, 0, 1),
+		math.clamp(c.G + delta, 0, 1),
+		math.clamp(c.B + delta, 0, 1)
+	)
+end
+
+local function applyThemeRefresh()
+	THEME.SURFACE_HOVER = shiftColor(THEME.SURFACE, 0.035)
+	THEME.SURFACE_PRESS = shiftColor(THEME.SURFACE, 0.07)
+	THEME.PILL_OFF = shiftColor(THEME.SURFACE, 0.05)
+	THEME.PILL_ON = THEME.ACCENT
+	for i = #ThemeBindings, 1, -1 do
+		local b = ThemeBindings[i]
+		if b.obj and b.obj.Parent then
+			b.obj[b.prop] = THEME[b.key]
+		else
+			table.remove(ThemeBindings, i)
+		end
+	end
+end
+
+local CURSOR_COLORS = {
+	{ "White", Color3.fromRGB(238, 238, 242) },
+	{ "Red", Color3.fromRGB(235, 95, 105) },
+	{ "Green", Color3.fromRGB(95, 220, 140) },
+	{ "Cyan", Color3.fromRGB(90, 210, 240) },
+	{ "Blue", Color3.fromRGB(100, 150, 250) },
+	{ "Amber", Color3.fromRGB(240, 190, 85) },
+	{ "Purple", Color3.fromRGB(185, 120, 245) },
+	{ "Pink", Color3.fromRGB(245, 125, 195) },
 }
 
 local DetectedGame = { name = "LifeSteal PVP", matchedKeyword = "lifesteal", source = "GitHub Repo" }
@@ -73,12 +131,14 @@ function UI.round(obj, radius)
 	return obj
 end
 
-function UI.stroke(obj, color, thickness, transparency)
-	return UI.make("UIStroke", {
+function UI.stroke(obj, color, thickness, transparency, themeKey)
+	local st = UI.make("UIStroke", {
 		Color = color or THEME.BORDER,
 		Thickness = thickness or 1,
 		Transparency = transparency or 0.25,
 	}, obj)
+	if themeKey then bindTheme(st, "Color", themeKey) end
+	return st
 end
 
 function UI.tween(obj, duration, goal, style, dir)
@@ -91,41 +151,55 @@ function UI.tween(obj, duration, goal, style, dir)
 	return t
 end
 
-function UI.label(text, props, parent)
+function UI.label(text, props, parent, themeKey)
 	props.Text = text
 	props.BackgroundTransparency = props.BackgroundTransparency ~= nil and props.BackgroundTransparency or 1
 	props.Font = props.Font or Enum.Font.GothamMedium
 	props.TextSize = props.TextSize or 13
 	props.TextColor3 = props.TextColor3 or THEME.TEXT
 	props.TextXAlignment = props.TextXAlignment or Enum.TextXAlignment.Left
-	return UI.make("TextLabel", props, parent)
+	local lbl = UI.make("TextLabel", props, parent)
+	if themeKey then bindTheme(lbl, "TextColor3", themeKey) end
+	return lbl
 end
 
-function UI.animateButton(btn, normalBg, hoverBg, pressBg, strokeObj)
+function UI.animateButton(btn, normalBg, hoverBg, pressBg, strokeObj, normalThemeKey)
 	local btnScale = btn:FindFirstChildOfClass("UIScale") or UI.make("UIScale", { Scale = 1 }, btn)
 	local hovering = false
+	if normalThemeKey then bindTheme(btn, "BackgroundColor3", normalThemeKey) end
+
+	local function getBaseBg()
+		return normalThemeKey and THEME[normalThemeKey] or (normalBg or THEME.SURFACE)
+	end
+	local function getHoverBg()
+		return normalThemeKey and shiftColor(THEME[normalThemeKey], 0.04) or (hoverBg or THEME.SURFACE_HOVER)
+	end
+	local function getPressBg()
+		return normalThemeKey and shiftColor(THEME[normalThemeKey], 0.08) or (pressBg or THEME.SURFACE_PRESS)
+	end
 
 	btn.MouseEnter:Connect(function()
 		hovering = true
-		UI.tween(btn, 0.14, { BackgroundColor3 = hoverBg or THEME.SURFACE_HOVER })
-		if strokeObj then UI.tween(strokeObj, 0.14, { Color = THEME.BORDER_BRIGHT, Transparency = 0.1 }) end
+		UI.tween(btn, 0.14, { BackgroundColor3 = getHoverBg() })
+		UI.tween(btnScale, 0.16, { Scale = 1.012 }, Enum.EasingStyle.Back)
+		if strokeObj then UI.tween(strokeObj, 0.14, { Color = THEME.BORDER_BRIGHT, Transparency = 0.08 }) end
 	end)
 	btn.MouseLeave:Connect(function()
 		hovering = false
-		UI.tween(btn, 0.16, { BackgroundColor3 = normalBg or THEME.SURFACE })
+		UI.tween(btn, 0.16, { BackgroundColor3 = getBaseBg() })
 		UI.tween(btnScale, 0.16, { Scale = 1 }, Enum.EasingStyle.Back)
 		if strokeObj then UI.tween(strokeObj, 0.16, { Color = THEME.BORDER, Transparency = 0.25 }) end
 	end)
 	btn.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			UI.tween(btnScale, 0.08, { Scale = 0.96 }, Enum.EasingStyle.Quad)
-			UI.tween(btn, 0.08, { BackgroundColor3 = pressBg or THEME.SURFACE_PRESS })
+			UI.tween(btnScale, 0.08, { Scale = 0.965 }, Enum.EasingStyle.Quad)
+			UI.tween(btn, 0.08, { BackgroundColor3 = getPressBg() })
 		end
 	end)
 	btn.InputEnded:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			UI.tween(btnScale, 0.2, { Scale = 1 }, Enum.EasingStyle.Back)
-			UI.tween(btn, 0.16, { BackgroundColor3 = hovering and (hoverBg or THEME.SURFACE_HOVER) or (normalBg or THEME.SURFACE) })
+			UI.tween(btnScale, 0.2, { Scale = hovering and 1.012 or 1 }, Enum.EasingStyle.Back)
+			UI.tween(btn, 0.16, { BackgroundColor3 = hovering and getHoverBg() or getBaseBg() })
 		end
 	end)
 end
@@ -202,7 +276,7 @@ function Utils.cloneForViewport(item)
 	for _, desc in ipairs(cloned:GetDescendants()) do
 		if desc:IsA("Script") or desc:IsA("LocalScript") or desc:IsA("Sound")
 			or desc:IsA("ParticleEmitter") or desc:IsA("BillboardGui")
-			or desc:IsA("Highlight") or desc:IsA("ForceField") then
+			or desc:IsA("Highlight") or desc:IsA("ForceField") or desc:IsA("Beam") then
 			desc:Destroy()
 		elseif desc:IsA("Humanoid") then
 			desc.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
@@ -266,9 +340,10 @@ function Utils.copyText(text, fallbackBox)
 	return false
 end
 
----------------------------------------------------------------- 4. CORE FEATURE SYSTEMS
+---------------------------------------------------------------- 4. CORE FEATURE SYSTEMS & PERSISTENCE
 local State = {
 	preview3DEnabled = true,
+	previewCorner = "Top Left",
 	playerEspOn = false,
 	closestAttackOn = false,
 	whitelist = {},
@@ -277,10 +352,118 @@ local State = {
 	listeningBind = nil,
 	spectateTarget = nil,
 	toggleMenuKey = Enum.KeyCode.Equals,
+	menuSizeName = "Normal",
 	customCursorOn = false,
 	cursorStyle = "Small Dot",
 	cursorColor = Color3.fromRGB(238, 238, 242),
 }
+
+local Persistence = {}
+do
+	local canFileSave = (typeof(writefile) == "function") and (typeof(readfile) == "function")
+	Persistence.supported = canFileSave
+
+	local function colorToTable(c)
+		return { math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5) }
+	end
+
+	local function tableToColor(t, fallback)
+		if type(t) == "table" and #t >= 3 then
+			return Color3.fromRGB(t[1], t[2], t[3])
+		end
+		return fallback
+	end
+
+	function Persistence.save()
+		if not canFileSave then return false, "File API unavailable" end
+		local payload = {
+			preview3DEnabled = State.preview3DEnabled,
+			previewCorner = State.previewCorner,
+			menuSizeName = State.menuSizeName,
+			toggleMenuKey = State.toggleMenuKey and State.toggleMenuKey.Name or "Equals",
+			customCursorOn = State.customCursorOn,
+			cursorStyle = State.cursorStyle,
+			cursorColor = colorToTable(State.cursorColor),
+			rgbAllEnabled = RgbAllEnabled,
+			rgbParts = RgbParts,
+			theme = {
+				SHADOW = colorToTable(THEME.SHADOW),
+				BG = colorToTable(THEME.BG),
+				SIDEBAR = colorToTable(THEME.SIDEBAR),
+				SURFACE = colorToTable(THEME.SURFACE),
+				BORDER = colorToTable(THEME.BORDER),
+				BORDER_BRIGHT = colorToTable(THEME.BORDER_BRIGHT),
+				TEXT = colorToTable(THEME.TEXT),
+				MUTED = colorToTable(THEME.MUTED),
+				ACCENT = colorToTable(THEME.ACCENT),
+			},
+		}
+		local ok, encoded = pcall(function() return HttpService:JSONEncode(payload) end)
+		if not ok then return false, "Encode error" end
+		local writeOk = pcall(writefile, CONFIG.SaveFile, encoded)
+		return writeOk, writeOk and "Saved!" or "Write failed"
+	end
+
+	function Persistence.load()
+		if not canFileSave then return false end
+		local hasFile = (typeof(isfile) == "function" and isfile(CONFIG.SaveFile)) or true
+		if not hasFile then return false end
+		local ok, raw = pcall(readfile, CONFIG.SaveFile)
+		if not ok or type(raw) ~= "string" or raw == "" then return false end
+		local decOk, data = pcall(function() return HttpService:JSONDecode(raw) end)
+		if not decOk or type(data) ~= "table" then return false end
+
+		if type(data.preview3DEnabled) == "boolean" then State.preview3DEnabled = data.preview3DEnabled end
+		if type(data.previewCorner) == "string" then State.previewCorner = data.previewCorner end
+		if type(data.menuSizeName) == "string" then State.menuSizeName = data.menuSizeName end
+		if type(data.toggleMenuKey) == "string" and Enum.KeyCode[data.toggleMenuKey] then
+			State.toggleMenuKey = Enum.KeyCode[data.toggleMenuKey]
+		end
+		if type(data.customCursorOn) == "boolean" then State.customCursorOn = data.customCursorOn end
+		if type(data.cursorStyle) == "string" then State.cursorStyle = data.cursorStyle end
+		if data.cursorColor then State.cursorColor = tableToColor(data.cursorColor, State.cursorColor) end
+		if type(data.rgbAllEnabled) == "boolean" then RgbAllEnabled = data.rgbAllEnabled end
+		if type(data.rgbParts) == "table" then
+			for k, v in pairs(data.rgbParts) do
+				if v == true then RgbParts[k] = true end
+			end
+		end
+
+		if type(data.theme) == "table" then
+			for k, arr in pairs(data.theme) do
+				if THEME[k] then
+					THEME[k] = tableToColor(arr, THEME[k])
+				end
+			end
+			applyThemeRefresh()
+		end
+		return true
+	end
+end
+
+Persistence.load()
+
+-- Live RGB Mode loop (cycles Hue smoothly across any parts toggled to RGB)
+local CUSTOMIZABLE_KEYS = { "SHADOW", "BG", "SIDEBAR", "SURFACE", "BORDER", "BORDER_BRIGHT", "TEXT", "MUTED", "ACCENT" }
+local rgbHue = 0
+RunService.RenderStepped:Connect(function(dt)
+	local anyRgb = RgbAllEnabled
+	if not anyRgb then
+		for _ in pairs(RgbParts) do anyRgb = true break end
+	end
+	if not anyRgb then return end
+
+	rgbHue = (rgbHue + dt * 0.16) % 1
+	for idx, key in ipairs(CUSTOMIZABLE_KEYS) do
+		if RgbAllEnabled or RgbParts[key] then
+			local offsetHue = (rgbHue + (idx - 1) * 0.085) % 1
+			local sat = (key == "BG" or key == "SIDEBAR" or key == "SHADOW") and 0.65 or 0.85
+			local val = (key == "BG" or key == "SIDEBAR" or key == "SHADOW") and 0.35 or 0.95
+			THEME[key] = Color3.fromHSV(offsetHue, sat, val)
+		end
+	end
+	applyThemeRefresh()
+end)
 
 local Views = { list = {} }
 do
@@ -508,7 +691,7 @@ local Hub = {
 	tabs = {},
 	tabCount = 0,
 	currentPage = nil,
-	sizeChoice = 1,
+	sizeChoice = State.menuSizeName == "Compact" and 0.82 or 1,
 	isOpen = false,
 	hidden = false,
 	minimized = false,
@@ -523,39 +706,52 @@ local holder = UI.make("Frame", {
 }, gui)
 local winScale = UI.make("UIScale", { Scale = 0 }, holder)
 
-UI.round(UI.make("Frame", {
+local dropShadow = UI.round(UI.make("Frame", {
 	AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.new(0.5, 0, 0.5, 4),
-	Size = UDim2.new(1, 14, 1, 14),
-	BackgroundColor3 = Color3.new(0, 0, 0),
-	BackgroundTransparency = 0.55,
+	Position = UDim2.new(0.5, 0, 0.5, 6),
+	Size = UDim2.new(1, 18, 1, 18),
+	BackgroundColor3 = THEME.SHADOW,
+	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
 	ZIndex = 1,
 }, holder), 14)
+bindTheme(dropShadow, "BackgroundColor3", "SHADOW")
 
-local window = UI.round(UI.make("Frame", {
+local window = UI.round(UI.make("CanvasGroup", {
 	Size = UDim2.fromScale(1, 1),
 	BackgroundColor3 = THEME.BG,
 	BorderSizePixel = 0,
 	Active = true,
-	ClipsDescendants = true,
 	ZIndex = 2,
 }, holder), 10)
-UI.stroke(window, THEME.BORDER, 1, 0.15)
+bindTheme(window, "BackgroundColor3", "BG")
+local winStroke = UI.stroke(window, THEME.BORDER_BRIGHT, 1.2, 0.15, "BORDER_BRIGHT")
 
-local sidebar = UI.make("Frame", {
-	Size = UDim2.new(0, 148, 1, 0),
+local sidebar = UI.round(UI.make("Frame", {
+	Size = UDim2.new(0, 152, 1, 0),
 	BackgroundColor3 = THEME.SIDEBAR,
 	BorderSizePixel = 0,
 	ZIndex = 3,
-}, window)
-UI.make("Frame", {
+}, window), 10)
+bindTheme(sidebar, "BackgroundColor3", "SIDEBAR")
+
+local sideRightSquare = UI.make("Frame", {
+	Size = UDim2.new(0, 12, 1, 0),
+	Position = UDim2.new(1, -12, 0, 0),
+	BackgroundColor3 = THEME.SIDEBAR,
+	BorderSizePixel = 0,
+	ZIndex = 3,
+}, sidebar)
+bindTheme(sideRightSquare, "BackgroundColor3", "SIDEBAR")
+
+local sideLine = UI.make("Frame", {
 	Size = UDim2.new(0, 1, 1, 0),
 	Position = UDim2.new(1, -1, 0, 0),
 	BackgroundColor3 = THEME.BORDER,
 	BorderSizePixel = 0,
 	ZIndex = 4,
 }, sidebar)
+bindTheme(sideLine, "BackgroundColor3", "BORDER")
 
 do
 	UI.label(CONFIG.Title, {
@@ -565,7 +761,7 @@ do
 		TextSize = 18,
 		TextColor3 = THEME.TEXT,
 		ZIndex = 4,
-	}, sidebar)
+	}, sidebar, "TEXT")
 	UI.label(CONFIG.Subtitle, {
 		Size = UDim2.new(1, -24, 0, 14),
 		Position = UDim2.fromOffset(16, 38),
@@ -574,14 +770,15 @@ do
 		TextColor3 = THEME.MUTED,
 		TextTruncate = Enum.TextTruncate.AtEnd,
 		ZIndex = 4,
-	}, sidebar)
-	UI.make("Frame", {
+	}, sidebar, "MUTED")
+	local topDiv = UI.make("Frame", {
 		Size = UDim2.new(1, -28, 0, 1),
 		Position = UDim2.fromOffset(14, 58),
 		BackgroundColor3 = THEME.BORDER,
 		BorderSizePixel = 0,
 		ZIndex = 4,
 	}, sidebar)
+	bindTheme(topDiv, "BackgroundColor3", "BORDER")
 end
 
 local dragBar = UI.label("", { Size = UDim2.new(1, -90, 0, 48), Active = true, ZIndex = 4 }, window)
@@ -589,12 +786,12 @@ UI.attachDrag(dragBar, holder)
 
 local header = UI.label("", {
 	Size = UDim2.new(1, -250, 0, 48),
-	Position = UDim2.fromOffset(166, 0),
+	Position = UDim2.fromOffset(170, 0),
 	Font = Enum.Font.GothamBold,
 	TextSize = 14,
 	TextColor3 = THEME.TEXT,
 	ZIndex = 4,
-}, window)
+}, window, "TEXT")
 
 do
 	function Hub.setOpen(open)
@@ -604,15 +801,21 @@ do
 		if open then
 			Hub.hidden = false
 			holder.Visible = true
+			winScale.Scale = targetScale * 0.78
+			local curPos = holder.Position
+			holder.Position = UDim2.new(curPos.X.Scale, curPos.X.Offset, curPos.Y.Scale, curPos.Y.Offset + 18)
+			UI.tween(holder, 0.34, { Position = curPos }, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+			UI.tween(winScale, 0.36, { Scale = targetScale }, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+			UI.tween(dropShadow, 0.3, { BackgroundTransparency = 0.38 })
+			winStroke.Color = THEME.TEXT
+			UI.tween(winStroke, 0.45, { Color = THEME.BORDER_BRIGHT })
 		else
 			Hub.hidden = true
-		end
-		UI.tween(winScale, open and 0.3 or 0.2, { Scale = open and targetScale or 0 },
-			open and Enum.EasingStyle.Back or Enum.EasingStyle.Quint,
-			open and Enum.EasingDirection.Out or Enum.EasingDirection.In)
-		if not open then
-			task.delay(0.2, function()
+			UI.tween(dropShadow, 0.16, { BackgroundTransparency = 1 })
+			UI.tween(winScale, 0.2, { Scale = targetScale * 0.82 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+			task.delay(0.19, function()
 				if not Hub.isOpen then
+					winScale.Scale = 0
 					holder.Visible = false
 				end
 			end)
@@ -621,7 +824,7 @@ do
 
 	function Hub.setMinimized(val)
 		Hub.minimized = val
-		UI.tween(holder, 0.26, { Size = UDim2.fromOffset(CONFIG.Width, val and 48 or CONFIG.Height) })
+		UI.tween(holder, 0.28, { Size = UDim2.fromOffset(CONFIG.Width, val and 48 or CONFIG.Height) }, Enum.EasingStyle.Back)
 	end
 
 	local closeBtn = UI.round(UI.make("TextButton", {
@@ -629,6 +832,7 @@ do
 		BackgroundColor3 = THEME.SURFACE, BackgroundTransparency = 1, AutoButtonColor = false,
 		Size = UDim2.fromOffset(28, 28), Position = UDim2.new(1, -38, 0, 10), ZIndex = 5,
 	}, window), 6)
+	bindTheme(closeBtn, "BackgroundColor3", "SURFACE")
 	closeBtn.MouseEnter:Connect(function() UI.tween(closeBtn, 0.14, { BackgroundTransparency = 0, TextColor3 = THEME.RED }) end)
 	closeBtn.MouseLeave:Connect(function() UI.tween(closeBtn, 0.14, { BackgroundTransparency = 1, TextColor3 = THEME.MUTED }) end)
 	closeBtn.Activated:Connect(function() Hub.setOpen(false) end)
@@ -638,6 +842,7 @@ do
 		BackgroundColor3 = THEME.SURFACE, BackgroundTransparency = 1, AutoButtonColor = false,
 		Size = UDim2.fromOffset(28, 28), Position = UDim2.new(1, -70, 0, 10), ZIndex = 5,
 	}, window), 6)
+	bindTheme(minBtn, "BackgroundColor3", "SURFACE")
 	minBtn.MouseEnter:Connect(function() UI.tween(minBtn, 0.14, { BackgroundTransparency = 0, TextColor3 = THEME.TEXT }) end)
 	minBtn.MouseLeave:Connect(function() UI.tween(minBtn, 0.14, { BackgroundTransparency = 1, TextColor3 = THEME.MUTED }) end)
 	minBtn.Activated:Connect(function() Hub.setMinimized(not Hub.minimized) end)
@@ -649,20 +854,22 @@ function Hub.showPage(name)
 		local on = (n == name)
 		page.Visible = on
 		local tab = Hub.tabs[n]
+		tab.BackgroundColor3 = THEME.SURFACE
 		UI.tween(tab, 0.18, { BackgroundTransparency = on and 0 or 1, TextColor3 = on and THEME.TEXT or THEME.MUTED })
 		if on then
+			tab.Indicator.BackgroundColor3 = THEME.ACCENT
 			tab.Indicator.Visible = true
 			tab.Indicator.Size = UDim2.fromOffset(3, 0)
-			tab.Indicator.Position = UDim2.fromOffset(0, 16)
-			UI.tween(tab.Indicator, 0.22, { Size = UDim2.fromOffset(3, 18), Position = UDim2.fromOffset(0, 6) }, Enum.EasingStyle.Back)
+			tab.Indicator.Position = UDim2.fromOffset(0, 15)
+			UI.tween(tab.Indicator, 0.24, { Size = UDim2.fromOffset(3, 18), Position = UDim2.fromOffset(0, 6) }, Enum.EasingStyle.Back)
 		else
 			tab.Indicator.Visible = false
 		end
 	end
 	header.Text = string.upper(name)
 	local activePage = Hub.pages[name]
-	activePage.Position = UDim2.fromOffset(176, 50)
-	UI.tween(activePage, 0.24, { Position = UDim2.fromOffset(158, 50) })
+	activePage.Position = UDim2.fromOffset(182, 50)
+	UI.tween(activePage, 0.26, { Position = UDim2.fromOffset(162, 50) }, Enum.EasingStyle.Back)
 end
 
 function Hub.addPage(name, bottomPinned)
@@ -671,13 +878,15 @@ function Hub.addPage(name, bottomPinned)
 		Text = "   " .. name, Font = Enum.Font.GothamMedium, TextSize = 13,
 		TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
 		BackgroundColor3 = THEME.SURFACE, BackgroundTransparency = 1, TextColor3 = THEME.MUTED,
-		AutoButtonColor = false, Size = UDim2.fromOffset(128, 30), Position = UDim2.fromOffset(10, yPos), ZIndex = 4,
+		AutoButtonColor = false, Size = UDim2.fromOffset(132, 30), Position = UDim2.fromOffset(10, yPos), ZIndex = 4,
 	}, sidebar), 7)
+	bindTheme(tab, "BackgroundColor3", "SURFACE")
 
-	UI.round(UI.make("Frame", {
+	local ind = UI.round(UI.make("Frame", {
 		Name = "Indicator", Size = UDim2.fromOffset(3, 18), Position = UDim2.fromOffset(0, 6),
 		BackgroundColor3 = THEME.ACCENT, BorderSizePixel = 0, Visible = false, ZIndex = 5,
 	}, tab), 2)
+	bindTheme(ind, "BackgroundColor3", "ACCENT")
 
 	local tabScale = UI.make("UIScale", { Scale = 1 }, tab)
 	tab.MouseEnter:Connect(function()
@@ -702,11 +911,12 @@ function Hub.addPage(name, bottomPinned)
 	Hub.tabs[name] = tab
 
 	local page = UI.make("ScrollingFrame", {
-		Size = UDim2.new(1, -168, 1, -58), Position = UDim2.fromOffset(158, 50),
+		Size = UDim2.new(1, -172, 1, -58), Position = UDim2.fromOffset(162, 50),
 		BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
 		ScrollBarImageColor3 = THEME.BORDER_BRIGHT, AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		CanvasSize = UDim2.new(), Visible = false, ZIndex = 3,
 	}, window)
+	bindTheme(page, "ScrollBarImageColor3", "BORDER_BRIGHT")
 	UI.make("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, page)
 	UI.make("UIPadding", { PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8) }, page)
 	Hub.pages[name] = page
@@ -720,10 +930,10 @@ function Hub.addSection(page, titleText)
 	return UI.label(string.upper(titleText), {
 		Size = UDim2.new(1, 0, 0, 22), Font = Enum.Font.GothamBold, TextSize = 11,
 		TextColor3 = THEME.MUTED, LayoutOrder = Hub.order,
-	}, page)
+	}, page, "MUTED")
 end
 
-function Hub.addCollapsible(parent, titleText, startExpanded, isSub)
+function Hub.addCollapsible(parent, titleText, startExpanded, isSub, onToggleCallback, badgeText, badgeColor)
 	Hub.order += 1
 	local wrapper = UI.make("Frame", {
 		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
@@ -731,41 +941,64 @@ function Hub.addCollapsible(parent, titleText, startExpanded, isSub)
 	}, parent)
 	UI.make("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, wrapper)
 
+	local baseKey = isSub and "SIDEBAR" or "SURFACE"
 	local hdrBtn = UI.round(UI.make("TextButton", {
 		Size = UDim2.new(1, 0, 0, isSub and 34 or 38),
-		BackgroundColor3 = isSub and THEME.SIDEBAR or THEME.SURFACE,
+		BackgroundColor3 = THEME[baseKey],
 		BorderSizePixel = 0, Text = "", AutoButtonColor = false, LayoutOrder = 1,
 	}, wrapper), 8)
-	local hdrStroke = UI.stroke(hdrBtn, isSub and THEME.BORDER or THEME.BORDER_BRIGHT, 1, isSub and 0.35 or 0.25)
-	UI.animateButton(hdrBtn, isSub and THEME.SIDEBAR or THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, hdrStroke)
+	local hdrStroke = UI.stroke(hdrBtn, isSub and THEME.BORDER or THEME.BORDER_BRIGHT, 1, isSub and 0.35 or 0.22, isSub and "BORDER" or "BORDER_BRIGHT")
+	UI.animateButton(hdrBtn, THEME[baseKey], THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, hdrStroke, baseKey)
 
 	UI.label(titleText, {
-		Size = UDim2.new(1, -44, 1, 0), Position = UDim2.fromOffset(12, 0),
+		Size = UDim2.new(1, badgeText and -92 or -44, 1, 0), Position = UDim2.fromOffset(12, 0),
 		Font = Enum.Font.GothamBold, TextSize = isSub and 12 or 13,
 		TextColor3 = isSub and THEME.ACCENT or THEME.TEXT,
-	}, hdrBtn)
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	}, hdrBtn, isSub and "ACCENT" or "TEXT")
+
+	if badgeText then
+		UI.label(badgeText, {
+			Size = UDim2.fromOffset(48, 24),
+			Position = UDim2.new(1, -80, 0.5, -12),
+			Font = Enum.Font.GothamBlack,
+			TextSize = 11,
+			TextColor3 = badgeColor or THEME.DARK_RED,
+			TextXAlignment = Enum.TextXAlignment.Right,
+		}, hdrBtn)
+	end
 
 	local expanded = startExpanded == true
-	local chevron = UI.label(expanded and "^" or "v", {
+	local chevron = UI.label("v", {
 		Size = UDim2.fromOffset(24, 24), Position = UDim2.new(1, -30, 0.5, -12),
-		Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = THEME.MUTED,
+		Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = THEME.MUTED,
 		TextXAlignment = Enum.TextXAlignment.Center,
-	}, hdrBtn)
+		Rotation = expanded and 180 or 0,
+	}, hdrBtn, "MUTED")
 
 	local body = UI.make("Frame", {
 		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
 		BackgroundTransparency = 1, Visible = expanded, LayoutOrder = 2,
 	}, wrapper)
+	local bodyScale = UI.make("UIScale", { Scale = expanded and 1 or 0.96 }, body)
 	UI.make("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, body)
 	UI.make("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 2) }, body)
 
-	hdrBtn.Activated:Connect(function()
-		expanded = not expanded
-		body.Visible = expanded
-		chevron.Text = expanded and "^" or "v"
-	end)
+	local function setExpanded(state)
+		expanded = state
+		UI.tween(chevron, 0.22, { Rotation = expanded and 180 or 0 }, Enum.EasingStyle.Back)
+		if expanded then
+			body.Visible = true
+			bodyScale.Scale = 0.95
+			UI.tween(bodyScale, 0.22, { Scale = 1 }, Enum.EasingStyle.Back)
+		else
+			body.Visible = false
+		end
+		if onToggleCallback then onToggleCallback(expanded) end
+	end
 
-	return body
+	hdrBtn.Activated:Connect(function() setExpanded(not expanded) end)
+	return body, setExpanded
 end
 
 function Hub.addButton(page, name, rightText, callback)
@@ -774,17 +1007,17 @@ function Hub.addButton(page, name, rightText, callback)
 		Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = THEME.SURFACE,
 		BorderSizePixel = 0, Text = "", AutoButtonColor = false, LayoutOrder = Hub.order,
 	}, page), 8)
-	local s = UI.stroke(btn, THEME.BORDER, 1, 0.3)
-	UI.animateButton(btn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, s)
+	local s = UI.stroke(btn, THEME.BORDER, 1, 0.3, "BORDER")
+	UI.animateButton(btn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, s, "SURFACE")
 
 	UI.label(name, {
 		Size = UDim2.new(0.65, 0, 1, 0), Position = UDim2.fromOffset(14, 0), TextTruncate = Enum.TextTruncate.AtEnd,
-	}, btn)
+	}, btn, "TEXT")
 
 	local val = UI.label(rightText or "Run", {
 		Size = UDim2.new(0.35, -14, 1, 0), Position = UDim2.new(0.65, 0, 0, 0),
 		Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.MUTED, TextXAlignment = Enum.TextXAlignment.Right,
-	}, btn)
+	}, btn, "MUTED")
 
 	btn.Activated:Connect(function() if callback then callback(val, btn) end end)
 	return val, btn
@@ -796,12 +1029,12 @@ function Hub.addToggle(page, name, initial, callback, allowBind)
 		Size = UDim2.new(1, 0, 0, 40), BackgroundColor3 = THEME.SURFACE,
 		BorderSizePixel = 0, Text = "", AutoButtonColor = false, LayoutOrder = Hub.order,
 	}, page), 8)
-	local s = UI.stroke(rowBtn, THEME.BORDER, 1, 0.3)
-	UI.animateButton(rowBtn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, s)
+	local s = UI.stroke(rowBtn, THEME.BORDER, 1, 0.3, "BORDER")
+	UI.animateButton(rowBtn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, s, "SURFACE")
 
 	UI.label(name, {
 		Size = UDim2.new(1, allowBind and -130 or -72, 1, 0), Position = UDim2.fromOffset(14, 0), TextTruncate = Enum.TextTruncate.AtEnd,
-	}, rowBtn)
+	}, rowBtn, "TEXT")
 
 	local pill = UI.round(UI.make("Frame", {
 		Size = UDim2.fromOffset(38, 20), Position = UDim2.new(1, allowBind and -110 or -50, 0.5, -10),
@@ -815,7 +1048,7 @@ function Hub.addToggle(page, name, initial, callback, allowBind)
 	local isOn = initial == true
 	local function setVisual(on)
 		isOn = on
-		UI.tween(pill, 0.18, { BackgroundColor3 = on and THEME.PILL_ON or THEME.PILL_OFF })
+		UI.tween(pill, 0.18, { BackgroundColor3 = on and THEME.ACCENT or THEME.PILL_OFF })
 		UI.tween(knob, 0.2, {
 			Position = on and UDim2.fromOffset(21, 3) or UDim2.fromOffset(3, 3),
 			BackgroundColor3 = on and THEME.BG or THEME.MUTED,
@@ -834,8 +1067,8 @@ function Hub.addToggle(page, name, initial, callback, allowBind)
 			BackgroundColor3 = THEME.BG, AutoButtonColor = false, BorderSizePixel = 0,
 			TextTruncate = Enum.TextTruncate.AtEnd, Size = UDim2.fromOffset(52, 24), Position = UDim2.new(1, -62, 0.5, -12),
 		}, rowBtn), 6)
-		local bStroke = UI.stroke(bindBtn, THEME.BORDER, 1, 0.35)
-		UI.animateButton(bindBtn, THEME.BG, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, bStroke)
+		local bStroke = UI.stroke(bindBtn, THEME.BORDER, 1, 0.35, "BORDER")
+		UI.animateButton(bindBtn, THEME.BG, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, bStroke, "BG")
 
 		local item = { button = bindBtn, run = trigger, key = nil }
 		bindBtn.Activated:Connect(function()
@@ -852,9 +1085,14 @@ function Hub.addToggle(page, name, initial, callback, allowBind)
 	return setVisual, rowBtn
 end
 
-function Hub.addCycle(page, name, values, callback)
+function Hub.addCycle(page, name, values, callback, initialValue)
 	local idx = 1
-	return Hub.addButton(page, name, tostring(values[1]), function(valLabel)
+	if initialValue ~= nil then
+		for i, v in ipairs(values) do
+			if v == initialValue then idx = i break end
+		end
+	end
+	return Hub.addButton(page, name, tostring(values[idx]), function(valLabel)
 		idx = (idx % #values) + 1
 		local chosen = values[idx]
 		valLabel.Text = tostring(chosen)
@@ -870,19 +1108,21 @@ function Hub.addKeybind(page, name, initialText, onChanged)
 		Size = UDim2.new(1, 0, 0, 40), BackgroundColor3 = THEME.SURFACE,
 		BorderSizePixel = 0, LayoutOrder = Hub.order,
 	}, page), 8)
-	UI.stroke(row, THEME.BORDER, 1, 0.3)
+	bindTheme(row, "BackgroundColor3", "SURFACE")
+	UI.stroke(row, THEME.BORDER, 1, 0.3, "BORDER")
 
 	UI.label(name, {
 		Size = UDim2.new(1, -110, 1, 0), Position = UDim2.fromOffset(14, 0), TextTruncate = Enum.TextTruncate.AtEnd,
-	}, row)
+	}, row, "TEXT")
 
 	local bindBtn = UI.round(UI.make("TextButton", {
 		Text = initialText or "Bind", Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.TEXT,
 		BackgroundColor3 = THEME.BG, AutoButtonColor = false, BorderSizePixel = 0,
 		TextTruncate = Enum.TextTruncate.AtEnd, Size = UDim2.fromOffset(82, 26), Position = UDim2.new(1, -92, 0.5, -13),
 	}, row), 6)
-	local bStroke = UI.stroke(bindBtn, THEME.BORDER, 1, 0.35)
-	UI.animateButton(bindBtn, THEME.BG, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, bStroke)
+	bindTheme(bindBtn, "TextColor3", "TEXT")
+	local bStroke = UI.stroke(bindBtn, THEME.BORDER, 1, 0.35, "BORDER")
+	UI.animateButton(bindBtn, THEME.BG, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, bStroke, "BG")
 
 	local item = { button = bindBtn, isCustom = true, onChanged = onChanged, key = State.toggleMenuKey }
 	bindBtn.Activated:Connect(function()
@@ -944,24 +1184,26 @@ do
 	local espCard = UI.round(UI.make("Frame", {
 		Size = UDim2.fromScale(1, 1), BackgroundColor3 = THEME.BG, BorderSizePixel = 0, Active = true, ZIndex = 15,
 	}, espHolder), 10)
-	UI.stroke(espCard, THEME.BORDER_BRIGHT, 1, 0.2)
+	bindTheme(espCard, "BackgroundColor3", "BG")
+	UI.stroke(espCard, THEME.BORDER_BRIGHT, 1, 0.2, "BORDER_BRIGHT")
 
 	local topBar = UI.label("3D PLAYER PREVIEW", {
 		Size = UDim2.new(1, -20, 0, 26), Position = UDim2.fromOffset(12, 4),
 		Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.MUTED, Active = true, ZIndex = 16,
-	}, espCard)
+	}, espCard, "MUTED")
 	UI.attachDrag(topBar, espHolder)
 
 	local targetHeader = UI.label("Waiting...", {
 		Size = UDim2.new(1, -16, 0, 20), Position = UDim2.fromOffset(8, 30),
 		Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = THEME.TEXT,
 		TextXAlignment = Enum.TextXAlignment.Center, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 16,
-	}, espCard)
+	}, espCard, "TEXT")
 
 	local hpBg = UI.round(UI.make("Frame", {
 		Size = UDim2.fromOffset(120, 4), Position = UDim2.new(0.5, -60, 0, 54),
 		BackgroundColor3 = THEME.SURFACE, BorderSizePixel = 0, ZIndex = 16,
 	}, espCard), 2)
+	bindTheme(hpBg, "BackgroundColor3", "SURFACE")
 	local hpFill = UI.round(UI.make("Frame", {
 		Size = UDim2.fromScale(1, 1), BackgroundColor3 = THEME.GREEN, BorderSizePixel = 0, ZIndex = 17,
 	}, hpBg), 2)
@@ -972,7 +1214,8 @@ do
 		Ambient = Color3.fromRGB(175, 180, 195), LightColor = Color3.fromRGB(255, 255, 255),
 		LightDirection = Vector3.new(-1, -1.2, -1), ZIndex = 16,
 	}, espCard), 8)
-	UI.stroke(vp, THEME.BORDER, 1, 0.4)
+	bindTheme(vp, "BackgroundColor3", "SIDEBAR")
+	UI.stroke(vp, THEME.BORDER, 1, 0.4, "BORDER")
 	local world = UI.make("WorldModel", {}, vp)
 	local cam = Instance.new("Camera")
 	cam.FieldOfView = 50
@@ -993,7 +1236,8 @@ do
 		shown = show
 		if show then
 			espHolder.Visible = true
-			UI.tween(espScale, 0.26, { Scale = 1 }, Enum.EasingStyle.Back)
+			espScale.Scale = 0.78
+			UI.tween(espScale, 0.28, { Scale = 1 }, Enum.EasingStyle.Back)
 		else
 			UI.tween(espScale, 0.18, { Scale = 0 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
 			task.delay(0.18, function() if not shown then espHolder.Visible = false end end)
@@ -1006,6 +1250,7 @@ do
 	end
 
 	function espCtrl.setCorner(corner)
+		State.previewCorner = corner
 		local pad = 16
 		if corner == "Top Left" then
 			espHolder.AnchorPoint = Vector2.new(0, 0)
@@ -1021,6 +1266,7 @@ do
 			UI.tween(espHolder, 0.25, { Position = UDim2.new(1, -pad, 1, -pad) })
 		end
 	end
+	espCtrl.setCorner(State.previewCorner)
 
 	RunService.RenderStepped:Connect(function(dt)
 		if not State.playerEspOn or not State.preview3DEnabled then
@@ -1099,7 +1345,8 @@ do
 	local attackWin = UI.round(UI.make("Frame", {
 		Size = UDim2.fromScale(1, 1), BackgroundColor3 = THEME.BG, BorderSizePixel = 0, Active = true, ZIndex = 19,
 	}, attackHolder), 10)
-	UI.stroke(attackWin, THEME.BORDER_BRIGHT, 1, 0.2)
+	bindTheme(attackWin, "BackgroundColor3", "BG")
+	UI.stroke(attackWin, THEME.BORDER_BRIGHT, 1, 0.2, "BORDER_BRIGHT")
 
 	local dragArea = UI.label("", { Size = UDim2.fromScale(1, 1), Active = true, ZIndex = 20 }, attackWin)
 	UI.attachDrag(dragArea, attackHolder)
@@ -1107,13 +1354,13 @@ do
 	UI.label("ATTACK TARGET (1S)", {
 		Size = UDim2.new(1, -20, 0, 20), Position = UDim2.fromOffset(12, 8),
 		Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.MUTED, ZIndex = 21,
-	}, attackWin)
+	}, attackWin, "MUTED")
 
 	local targetLbl = UI.label("Selected: None", {
 		Size = UDim2.new(1, -20, 0, 26), Position = UDim2.fromOffset(12, 30),
 		Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = THEME.TEXT,
 		TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 21,
-	}, attackWin)
+	}, attackWin, "TEXT")
 
 	local shown = false
 	function attackPopupCtrl.setVisible(visible)
@@ -1121,7 +1368,8 @@ do
 		shown = visible
 		if visible then
 			attackHolder.Visible = true
-			UI.tween(attackScale, 0.24, { Scale = 1 }, Enum.EasingStyle.Back)
+			attackScale.Scale = 0.78
+			UI.tween(attackScale, 0.26, { Scale = 1 }, Enum.EasingStyle.Back)
 		else
 			UI.tween(attackScale, 0.18, { Scale = 0 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
 			task.delay(0.18, function()
@@ -1136,7 +1384,7 @@ do
 	end
 end
 
--- Sleek Monochrome Popout 3D Viewer, Teleport & Spectate Window (VL_Mobs / VL_DropsFX / VL_Bots / Live)
+-- Theme-Bound Popout 3D Viewer, Teleport & Spectate Window (VL_Mobs / VL_DropsFX / VL_Bots / Live)
 local lsViewer = {}
 do
 	local popHolder = UI.make("Frame", {
@@ -1147,21 +1395,22 @@ do
 	local popWin = UI.round(UI.make("Frame", {
 		Size = UDim2.fromScale(1, 1), BackgroundColor3 = THEME.BG, BorderSizePixel = 0, Active = true, ClipsDescendants = true, ZIndex = 21,
 	}, popHolder), 10)
-	UI.stroke(popWin, THEME.BORDER_BRIGHT, 1, 0.2)
+	bindTheme(popWin, "BackgroundColor3", "BG")
+	UI.stroke(popWin, THEME.BORDER_BRIGHT, 1, 0.2, "BORDER_BRIGHT")
 
 	local popDrag = UI.label("", { Size = UDim2.new(1, -40, 0, 38), Active = true, ZIndex = 22 }, popWin)
 	UI.attachDrag(popDrag, popHolder)
 	local popTitle = UI.label("3D VIEWER & TELEPORT", {
 		Size = UDim2.new(1, -180, 0, 38), Position = UDim2.fromOffset(14, 0),
 		Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.TEXT, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 23,
-	}, popWin)
+	}, popWin, "TEXT")
 
 	local popRefresh = UI.round(UI.make("TextButton", {
 		Text = "Refresh", Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.TEXT,
 		BackgroundColor3 = THEME.SURFACE, AutoButtonColor = false, BorderSizePixel = 0,
 		Size = UDim2.fromOffset(66, 24), Position = UDim2.new(1, -106, 0, 7), ZIndex = 24,
 	}, popWin), 6)
-	UI.animateButton(popRefresh, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(popRefresh, THEME.BORDER, 1, 0.3))
+	UI.animateButton(popRefresh, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(popRefresh, THEME.BORDER, 1, 0.3, "BORDER"), "SURFACE")
 
 	local popClose = UI.round(UI.make("TextButton", {
 		Text = "×", Font = Enum.Font.GothamBold, TextSize = 17, TextColor3 = THEME.MUTED,
@@ -1176,7 +1425,8 @@ do
 		BackgroundColor3 = THEME.SIDEBAR, BorderSizePixel = 0, ScrollBarThickness = 3,
 		AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), ZIndex = 23,
 	}, popWin), 8)
-	UI.stroke(popList, THEME.BORDER, 1, 0.3)
+	bindTheme(popList, "BackgroundColor3", "SIDEBAR")
+	UI.stroke(popList, THEME.BORDER, 1, 0.3, "BORDER")
 	UI.make("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, popList)
 	UI.make("UIPadding", { PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6), PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }, popList)
 
@@ -1184,7 +1434,8 @@ do
 		Size = UDim2.new(1, -230, 1, -48), Position = UDim2.fromOffset(222, 40),
 		BackgroundColor3 = THEME.SIDEBAR, BorderSizePixel = 0, ZIndex = 23,
 	}, popWin), 8)
-	UI.stroke(popRight, THEME.BORDER, 1, 0.3)
+	bindTheme(popRight, "BackgroundColor3", "SIDEBAR")
+	UI.stroke(popRight, THEME.BORDER, 1, 0.3, "BORDER")
 
 	local popVp = UI.round(UI.make("ViewportFrame", {
 		Size = UDim2.new(1, -16, 1, -104), Position = UDim2.fromOffset(8, 8),
@@ -1192,7 +1443,8 @@ do
 		Ambient = Color3.fromRGB(175, 180, 195), LightColor = Color3.fromRGB(255, 255, 255),
 		LightDirection = Vector3.new(-1, -1.2, -1), Active = true, ZIndex = 24,
 	}, popRight), 6)
-	UI.stroke(popVp, THEME.BORDER, 1, 0.4)
+	bindTheme(popVp, "BackgroundColor3", "BG")
+	UI.stroke(popVp, THEME.BORDER, 1, 0.4, "BORDER")
 	local popWorld = UI.make("WorldModel", {}, popVp)
 	local popCam = Instance.new("Camera")
 	popCam.FieldOfView = 50
@@ -1209,21 +1461,21 @@ do
 		Size = UDim2.new(1, -16, 0, 44), Position = UDim2.new(0, 8, 1, -90),
 		Font = Enum.Font.GothamMedium, TextSize = 11, TextColor3 = THEME.TEXT,
 		TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top, ZIndex = 24,
-	}, popRight)
+	}, popRight, "TEXT")
 
 	local popTpBtn = UI.round(UI.make("TextButton", {
 		Size = UDim2.new(0.5, -11, 0, 32), Position = UDim2.new(0, 8, 1, -40),
 		BackgroundColor3 = THEME.SURFACE, AutoButtonColor = false, Text = "Teleport",
 		Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.GREEN, BorderSizePixel = 0, ZIndex = 24,
 	}, popRight), 6)
-	UI.animateButton(popTpBtn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(popTpBtn, THEME.BORDER_BRIGHT, 1, 0.25))
+	UI.animateButton(popTpBtn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(popTpBtn, THEME.BORDER_BRIGHT, 1, 0.25, "BORDER_BRIGHT"), "SURFACE")
 
 	local popSpecBtn = UI.round(UI.make("TextButton", {
 		Size = UDim2.new(0.5, -11, 0, 32), Position = UDim2.new(0.5, 3, 1, -40),
 		BackgroundColor3 = THEME.SURFACE, AutoButtonColor = false, Text = "Spectate",
 		Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.TEXT, BorderSizePixel = 0, ZIndex = 24,
 	}, popRight), 6)
-	UI.animateButton(popSpecBtn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(popSpecBtn, THEME.BORDER_BRIGHT, 1, 0.25))
+	UI.animateButton(popSpecBtn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(popSpecBtn, THEME.BORDER_BRIGHT, 1, 0.25, "BORDER_BRIGHT"), "SURFACE")
 
 	local popOpen, currentCfg, selectedEntry, popClone = false, nil, nil, nil
 	local popDist, popYaw, popPitch, draggingVp, lastVpPos = 5, math.rad(35), math.rad(20), false, nil
@@ -1341,7 +1593,7 @@ do
 				LayoutOrder = i, ZIndex = 24,
 			}, popList), 6)
 			UI.make("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, btn)
-			UI.animateButton(btn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS)
+			UI.animateButton(btn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, nil, "SURFACE")
 			btn.Activated:Connect(function() selectEntry(entry) end)
 		end
 
@@ -1360,8 +1612,9 @@ do
 		currentCfg = cfg
 		popOpen = true
 		popHolder.Visible = true
+		popScale.Scale = 0.8
 		rebuildPopList()
-		UI.tween(popScale, 0.24, { Scale = 1 }, Enum.EasingStyle.Back)
+		UI.tween(popScale, 0.26, { Scale = 1 }, Enum.EasingStyle.Back)
 	end
 
 	function lsViewer.close()
@@ -1408,14 +1661,15 @@ do
 	local wlWin = UI.round(UI.make("Frame", {
 		Size = UDim2.fromScale(1, 1), BackgroundColor3 = THEME.BG, BorderSizePixel = 0, Active = true, ClipsDescendants = true, ZIndex = 21,
 	}, wlHolder), 10)
-	UI.stroke(wlWin, THEME.BORDER_BRIGHT, 1, 0.2)
+	bindTheme(wlWin, "BackgroundColor3", "BG")
+	UI.stroke(wlWin, THEME.BORDER_BRIGHT, 1, 0.2, "BORDER_BRIGHT")
 
 	local wlDrag = UI.label("", { Size = UDim2.new(1, -36, 0, 38), Active = true, ZIndex = 22 }, wlWin)
 	UI.attachDrag(wlDrag, wlHolder)
 	UI.label("LOBBY WHITELIST", {
 		Size = UDim2.new(1, -46, 0, 38), Position = UDim2.fromOffset(14, 0),
 		Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.TEXT, ZIndex = 23,
-	}, wlWin)
+	}, wlWin, "TEXT")
 
 	local wlClose = UI.round(UI.make("TextButton", {
 		Text = "×", Font = Enum.Font.GothamBold, TextSize = 17, TextColor3 = THEME.MUTED,
@@ -1430,7 +1684,8 @@ do
 		BackgroundColor3 = THEME.SIDEBAR, BorderSizePixel = 0, ScrollBarThickness = 3,
 		AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), ZIndex = 23,
 	}, wlWin), 8)
-	UI.stroke(wlList, THEME.BORDER, 1, 0.3)
+	bindTheme(wlList, "BackgroundColor3", "SIDEBAR")
+	UI.stroke(wlList, THEME.BORDER, 1, 0.3, "BORDER")
 	UI.make("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, wlList)
 	UI.make("UIPadding", { PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6), PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }, wlList)
 
@@ -1448,12 +1703,12 @@ do
 					Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = THEME.SURFACE, AutoButtonColor = false,
 					BorderSizePixel = 0, Text = "", LayoutOrder = idx, ZIndex = 24,
 				}, wlList), 6)
-				UI.animateButton(btn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(btn, THEME.BORDER, 1, 0.35))
+				UI.animateButton(btn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(btn, THEME.BORDER, 1, 0.35, "BORDER"), "SURFACE")
 
 				UI.label(other.DisplayName .. " (@" .. other.Name .. ")", {
 					Size = UDim2.new(0.66, -8, 1, 0), Position = UDim2.fromOffset(10, 0),
 					Font = Enum.Font.GothamMedium, TextSize = 11, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 25,
-				}, btn)
+				}, btn, "TEXT")
 
 				UI.label(active and "Whitelisted" or "Off", {
 					Size = UDim2.new(0.34, -10, 1, 0), Position = UDim2.new(0.66, 0, 0, 0),
@@ -1476,8 +1731,9 @@ do
 		wlOpen = open
 		if open then
 			wlHolder.Visible = true
+			wlScale.Scale = 0.8
 			lobbyWlCtrl.rebuild()
-			UI.tween(wlScale, 0.24, { Scale = 1 }, Enum.EasingStyle.Back)
+			UI.tween(wlScale, 0.26, { Scale = 1 }, Enum.EasingStyle.Back)
 		else
 			UI.tween(wlScale, 0.18, { Scale = 0 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
 			task.delay(0.18, function()
@@ -1491,6 +1747,391 @@ do
 	Players.PlayerRemoving:Connect(function() if wlOpen then lobbyWlCtrl.rebuild() end end)
 end
 
+---------------------------------------------------------------- 6B. COLOR WHEEL + RGB MODE THEME CUSTOMIZER POPOUT
+local themePopCtrl = {}
+do
+	local custHolder = UI.make("Frame", {
+		Name = "ThemeCustomizer",
+		Size = UDim2.fromOffset(338, 430),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.56, 0, 0.5, 0),
+		BackgroundTransparency = 1,
+		Visible = false,
+		ZIndex = 30,
+	}, gui)
+	local custScale = UI.make("UIScale", { Scale = 0 }, custHolder)
+
+	local custWin = UI.round(UI.make("Frame", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = THEME.BG,
+		BorderSizePixel = 0,
+		Active = true,
+		ClipsDescendants = true,
+		ZIndex = 31,
+	}, custHolder), 10)
+	bindTheme(custWin, "BackgroundColor3", "BG")
+	UI.stroke(custWin, THEME.BORDER_BRIGHT, 1.2, 0.18, "BORDER_BRIGHT")
+
+	local custDrag = UI.label("", { Size = UDim2.new(1, -38, 0, 36), Active = true, ZIndex = 32 }, custWin)
+	UI.attachDrag(custDrag, custHolder)
+
+	UI.label("CUSTOMIZE MENU THEME", {
+		Size = UDim2.new(1, -46, 0, 36), Position = UDim2.fromOffset(14, 0),
+		Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.TEXT, ZIndex = 33,
+	}, custWin, "TEXT")
+
+	local custClose = UI.round(UI.make("TextButton", {
+		Text = "×", Font = Enum.Font.GothamBold, TextSize = 17, TextColor3 = THEME.MUTED,
+		BackgroundColor3 = THEME.SURFACE, BackgroundTransparency = 1, AutoButtonColor = false,
+		Size = UDim2.fromOffset(26, 26), Position = UDim2.new(1, -32, 0, 5), ZIndex = 34,
+	}, custWin), 6)
+	custClose.MouseEnter:Connect(function() UI.tween(custClose, 0.14, { BackgroundTransparency = 0, TextColor3 = THEME.RED }) end)
+	custClose.MouseLeave:Connect(function() UI.tween(custClose, 0.14, { BackgroundTransparency = 1, TextColor3 = THEME.MUTED }) end)
+
+	local pickerCard = UI.round(UI.make("Frame", {
+		Size = UDim2.new(1, -16, 0, 146), Position = UDim2.fromOffset(8, 38),
+		BackgroundColor3 = THEME.SIDEBAR, BorderSizePixel = 0, ZIndex = 32,
+	}, custWin), 8)
+	bindTheme(pickerCard, "BackgroundColor3", "SIDEBAR")
+	UI.stroke(pickerCard, THEME.BORDER, 1, 0.3, "BORDER")
+
+	local activeKey = "BG"
+	local curH, curS, curV = Color3.toHSV(THEME[activeKey])
+
+	local editingLbl = UI.label("Editing: Main Background", {
+		Size = UDim2.new(1, -110, 0, 18), Position = UDim2.fromOffset(10, 5),
+		Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.TEXT, ZIndex = 33,
+	}, pickerCard, "TEXT")
+
+	local hexLbl = UI.label("#0A0A0C", {
+		Size = UDim2.fromOffset(90, 18), Position = UDim2.new(1, -98, 0, 5),
+		Font = Enum.Font.Code, TextSize = 11, TextColor3 = THEME.MUTED,
+		TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 33,
+	}, pickerCard, "MUTED")
+
+	local svBox = UI.round(UI.make("TextButton", {
+		Size = UDim2.fromOffset(186, 86), Position = UDim2.fromOffset(10, 26),
+		BackgroundColor3 = Color3.fromHSV(curH, 1, 1),
+		BorderSizePixel = 0, Text = "", AutoButtonColor = false, ZIndex = 33,
+	}, pickerCard), 6)
+	UI.stroke(svBox, THEME.BORDER_BRIGHT, 1, 0.25)
+
+	local satOverlay = UI.round(UI.make("Frame", {
+		Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 34,
+	}, svBox), 6)
+	UI.make("UIGradient", {
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+	}, satOverlay)
+
+	local valOverlay = UI.round(UI.make("Frame", {
+		Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, ZIndex = 35,
+	}, svBox), 6)
+	UI.make("UIGradient", {
+		Rotation = 90,
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(1, 0),
+		}),
+	}, valOverlay)
+
+	local svCursor = UI.round(UI.make("Frame", {
+		Size = UDim2.fromOffset(10, 10), AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(curS, 0, 1 - curV, 0),
+		BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 36,
+	}, svBox), 5)
+	UI.stroke(svCursor, Color3.new(1, 1, 1), 1.6, 0)
+
+	local hueBar = UI.round(UI.make("TextButton", {
+		Size = UDim2.fromOffset(22, 86), Position = UDim2.fromOffset(204, 26),
+		BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, Text = "", AutoButtonColor = false, ZIndex = 33,
+	}, pickerCard), 5)
+	UI.stroke(hueBar, THEME.BORDER_BRIGHT, 1, 0.25)
+	UI.make("UIGradient", {
+		Rotation = 90,
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 0, 0)),
+			ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 255, 0)),
+			ColorSequenceKeypoint.new(0.33, Color3.fromRGB(0, 255, 0)),
+			ColorSequenceKeypoint.new(0.50, Color3.fromRGB(0, 255, 255)),
+			ColorSequenceKeypoint.new(0.67, Color3.fromRGB(0, 0, 255)),
+			ColorSequenceKeypoint.new(0.83, Color3.fromRGB(255, 0, 255)),
+			ColorSequenceKeypoint.new(1.00, Color3.fromRGB(255, 0, 0)),
+		}),
+	}, hueBar)
+
+	local hueCursor = UI.round(UI.make("Frame", {
+		Size = UDim2.new(1, 4, 0, 4), AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, curH, 0),
+		BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 35,
+	}, hueBar), 2)
+	UI.stroke(hueCursor, Color3.new(0, 0, 0), 1, 0.1)
+
+	local liveSwatch = UI.round(UI.make("Frame", {
+		Size = UDim2.fromOffset(78, 32), Position = UDim2.fromOffset(234, 26),
+		BackgroundColor3 = THEME[activeKey], BorderSizePixel = 0, ZIndex = 33,
+	}, pickerCard), 6)
+	UI.stroke(liveSwatch, THEME.BORDER_BRIGHT, 1, 0.2)
+
+	local partRgbBtn = UI.round(UI.make("TextButton", {
+		Size = UDim2.fromOffset(78, 24), Position = UDim2.fromOffset(234, 62),
+		BackgroundColor3 = THEME.SURFACE, AutoButtonColor = false, BorderSizePixel = 0,
+		Text = "Part RGB: Off", Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = THEME.MUTED, ZIndex = 33,
+	}, pickerCard), 5)
+	UI.animateButton(partRgbBtn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS)
+
+	local allRgbBtn = UI.round(UI.make("TextButton", {
+		Size = UDim2.fromOffset(78, 22), Position = UDim2.fromOffset(234, 90),
+		BackgroundColor3 = THEME.SURFACE, AutoButtonColor = false, BorderSizePixel = 0,
+		Text = "All RGB: Off", Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = THEME.MUTED, ZIndex = 33,
+	}, pickerCard), 5)
+	UI.animateButton(allRgbBtn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS)
+
+	local hexBox = UI.round(UI.make("TextBox", {
+		Size = UDim2.new(1, -20, 0, 22), Position = UDim2.fromOffset(10, 118),
+		BackgroundColor3 = THEME.BG, Text = "",
+		PlaceholderText = "Type R,G,B (e.g. 120, 40, 255) & press Enter",
+		PlaceholderColor3 = THEME.MUTED, TextColor3 = THEME.TEXT,
+		Font = Enum.Font.Code, TextSize = 10, ClearTextOnFocus = false, ZIndex = 33,
+	}, pickerCard), 5)
+	bindTheme(hexBox, "BackgroundColor3", "BG")
+	bindTheme(hexBox, "TextColor3", "TEXT")
+	UI.make("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }, hexBox)
+
+	local THEME_PARTS = {
+		{ key = "SHADOW", label = "Outer Backdrop" },
+		{ key = "BG", label = "Main Background" },
+		{ key = "SIDEBAR", label = "Sidebar & Panels" },
+		{ key = "SURFACE", label = "Buttons & Cards" },
+		{ key = "BORDER", label = "Inner Borders" },
+		{ key = "BORDER_BRIGHT", label = "Window Outline" },
+		{ key = "TEXT", label = "Primary Text" },
+		{ key = "MUTED", label = "Secondary Text" },
+		{ key = "ACCENT", label = "Accent & Toggles" },
+	}
+
+	local partRows = {}
+	local function updateRgbButtons()
+		local pOn = RgbParts[activeKey] == true
+		partRgbBtn.Text = pOn and "Part RGB: ON" or "Part RGB: Off"
+		partRgbBtn.TextColor3 = pOn and THEME.GREEN or THEME.MUTED
+		allRgbBtn.Text = RgbAllEnabled and "All RGB: ON" or "All RGB: Off"
+		allRgbBtn.TextColor3 = RgbAllEnabled and THEME.GREEN or THEME.MUTED
+	end
+
+	local function syncPickerToKey(key, labelText)
+		activeKey = key
+		editingLbl.Text = "Editing: " .. labelText
+		local c = THEME[key]
+		curH, curS, curV = Color3.toHSV(c)
+		svBox.BackgroundColor3 = Color3.fromHSV(curH, 1, 1)
+		svCursor.Position = UDim2.new(curS, 0, 1 - curV, 0)
+		hueCursor.Position = UDim2.new(0.5, 0, curH, 0)
+		liveSwatch.BackgroundColor3 = c
+		hexLbl.Text = string.format("#%02X%02X%02X", math.floor(c.R * 255), math.floor(c.G * 255), math.floor(c.B * 255))
+		updateRgbButtons()
+		for _, item in ipairs(partRows) do
+			item.swatch.BackgroundColor3 = THEME[item.key]
+			item.rgbBadge.Visible = (RgbAllEnabled or RgbParts[item.key] == true)
+		end
+	end
+
+	local function commitPickedColor()
+		RgbParts[activeKey] = nil
+		updateRgbButtons()
+		local chosen = Color3.fromHSV(curH, curS, curV)
+		THEME[activeKey] = chosen
+		svBox.BackgroundColor3 = Color3.fromHSV(curH, 1, 1)
+		svCursor.Position = UDim2.new(curS, 0, 1 - curV, 0)
+		hueCursor.Position = UDim2.new(0.5, 0, curH, 0)
+		liveSwatch.BackgroundColor3 = chosen
+		hexLbl.Text = string.format("#%02X%02X%02X", math.floor(chosen.R * 255), math.floor(chosen.G * 255), math.floor(chosen.B * 255))
+		applyThemeRefresh()
+		for _, item in ipairs(partRows) do
+			item.swatch.BackgroundColor3 = THEME[item.key]
+			item.rgbBadge.Visible = (RgbAllEnabled or RgbParts[item.key] == true)
+		end
+	end
+
+	local draggingSV, draggingHue = false, false
+	local function updateSVFromInput(pos)
+		local relX = math.clamp((pos.X - svBox.AbsolutePosition.X) / math.max(svBox.AbsoluteSize.X, 1), 0, 1)
+		local relY = math.clamp((pos.Y - svBox.AbsolutePosition.Y) / math.max(svBox.AbsoluteSize.Y, 1), 0, 1)
+		curS = relX
+		curV = 1 - relY
+		commitPickedColor()
+	end
+	local function updateHueFromInput(pos)
+		local relY = math.clamp((pos.Y - hueBar.AbsolutePosition.Y) / math.max(hueBar.AbsoluteSize.Y, 1), 0, 1)
+		curH = relY
+		commitPickedColor()
+	end
+
+	svBox.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			draggingSV = true
+			updateSVFromInput(input.Position)
+		end
+	end)
+	hueBar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			draggingHue = true
+			updateHueFromInput(input.Position)
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			if draggingSV then updateSVFromInput(input.Position) end
+			if draggingHue then updateHueFromInput(input.Position) end
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			draggingSV, draggingHue = false, false
+		end
+	end)
+
+	hexBox.FocusLost:Connect(function(enter)
+		if not enter then return end
+		local r, g, b = hexBox.Text:match("(%d+)%s*,%s*(%d+)%s*,%s*(%d+)")
+		if r and g and b then
+			local c = Color3.fromRGB(math.clamp(tonumber(r), 0, 255), math.clamp(tonumber(g), 0, 255), math.clamp(tonumber(b), 0, 255))
+			curH, curS, curV = Color3.toHSV(c)
+			commitPickedColor()
+			hexBox.Text = ""
+		end
+	end)
+
+	partRgbBtn.Activated:Connect(function()
+		if RgbParts[activeKey] then
+			RgbParts[activeKey] = nil
+		else
+			RgbParts[activeKey] = true
+		end
+		updateRgbButtons()
+		for _, item in ipairs(partRows) do
+			item.rgbBadge.Visible = (RgbAllEnabled or RgbParts[item.key] == true)
+		end
+	end)
+
+	allRgbBtn.Activated:Connect(function()
+		RgbAllEnabled = not RgbAllEnabled
+		if not RgbAllEnabled then
+			table.clear(RgbParts)
+		end
+		updateRgbButtons()
+		for _, item in ipairs(partRows) do
+			item.rgbBadge.Visible = (RgbAllEnabled or RgbParts[item.key] == true)
+		end
+	end)
+
+	local custScroll = UI.make("ScrollingFrame", {
+		Size = UDim2.new(1, -16, 1, -238), Position = UDim2.fromOffset(8, 190),
+		BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
+		AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), ZIndex = 32,
+	}, custWin)
+	UI.make("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, custScroll)
+	UI.make("UIPadding", { PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4) }, custScroll)
+
+	for idx, part in ipairs(THEME_PARTS) do
+		local row = UI.round(UI.make("TextButton", {
+			Size = UDim2.new(1, 0, 0, 28),
+			BackgroundColor3 = THEME.SURFACE,
+			AutoButtonColor = false,
+			BorderSizePixel = 0,
+			Text = "",
+			LayoutOrder = idx,
+			ZIndex = 33,
+		}, custScroll), 6)
+		UI.animateButton(row, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(row, THEME.BORDER, 1, 0.3, "BORDER"), "SURFACE")
+
+		UI.label(part.label, {
+			Size = UDim2.new(1, -96, 1, 0), Position = UDim2.fromOffset(10, 0),
+			Font = Enum.Font.GothamMedium, TextSize = 11, TextColor3 = THEME.TEXT, ZIndex = 34,
+		}, row, "TEXT")
+
+		local rgbBadge = UI.label("RGB", {
+			Size = UDim2.fromOffset(28, 16), Position = UDim2.new(1, -76, 0.5, -8),
+			Font = Enum.Font.GothamBlack, TextSize = 9, TextColor3 = THEME.GREEN,
+			TextXAlignment = Enum.TextXAlignment.Right, Visible = false, ZIndex = 34,
+		}, row)
+
+		local swatch = UI.round(UI.make("Frame", {
+			Size = UDim2.fromOffset(34, 16), Position = UDim2.new(1, -42, 0.5, -8),
+			BackgroundColor3 = THEME[part.key], BorderSizePixel = 0, ZIndex = 34,
+		}, row), 4)
+		UI.stroke(swatch, THEME.BORDER_BRIGHT, 1, 0.2)
+		table.insert(partRows, { key = part.key, label = part.label, swatch = swatch, rgbBadge = rgbBadge })
+
+		row.Activated:Connect(function()
+			syncPickerToKey(part.key, part.label)
+		end)
+	end
+
+	RunService.RenderStepped:Connect(function()
+		if not custHolder.Visible then return end
+		liveSwatch.BackgroundColor3 = THEME[activeKey]
+		for _, item in ipairs(partRows) do
+			item.swatch.BackgroundColor3 = THEME[item.key]
+		end
+	end)
+
+	local resetThemeBtn = UI.round(UI.make("TextButton", {
+		Size = UDim2.new(0.48, -10, 0, 32), Position = UDim2.new(0, 10, 1, -40),
+		BackgroundColor3 = THEME.SURFACE, AutoButtonColor = false, BorderSizePixel = 0,
+		Text = "Reset Default", Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.MUTED, ZIndex = 33,
+	}, custWin), 7)
+	UI.animateButton(resetThemeBtn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(resetThemeBtn, THEME.BORDER, 1, 0.3, "BORDER"), "SURFACE")
+
+	local saveThemeBtn = UI.round(UI.make("TextButton", {
+		Size = UDim2.new(0.52, -12, 0, 32), Position = UDim2.new(0.48, 2, 1, -40),
+		BackgroundColor3 = THEME.SURFACE, AutoButtonColor = false, BorderSizePixel = 0,
+		Text = "Save Theme", Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.GREEN, ZIndex = 33,
+	}, custWin), 7)
+	UI.animateButton(saveThemeBtn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(saveThemeBtn, THEME.BORDER_BRIGHT, 1, 0.25, "BORDER_BRIGHT"), "SURFACE")
+
+	resetThemeBtn.Activated:Connect(function()
+		RgbAllEnabled = false
+		table.clear(RgbParts)
+		for k, v in pairs(DEFAULT_THEME) do THEME[k] = v end
+		applyThemeRefresh()
+		syncPickerToKey(activeKey, THEME_PARTS[1].label)
+		resetThemeBtn.Text = "Reset ✓"
+		task.delay(1, function() resetThemeBtn.Text = "Reset Default" end)
+	end)
+
+	saveThemeBtn.Activated:Connect(function()
+		local ok, msg = Persistence.save()
+		saveThemeBtn.Text = ok and "Saved Globally!" or msg
+		saveThemeBtn.TextColor3 = ok and THEME.GREEN or THEME.AMBER
+		task.delay(1.4, function()
+			saveThemeBtn.Text = "Save Theme"
+			saveThemeBtn.TextColor3 = THEME.GREEN
+		end)
+	end)
+
+	local custOpen = false
+	function themePopCtrl.open()
+		custOpen = true
+		syncPickerToKey(activeKey, "Outer Backdrop")
+		custHolder.Visible = true
+		custScale.Scale = 0.8
+		UI.tween(custScale, 0.26, { Scale = 1 }, Enum.EasingStyle.Back)
+	end
+
+	function themePopCtrl.close()
+		custOpen = false
+		UI.tween(custScale, 0.16, { Scale = 0 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+		task.delay(0.16, function()
+			if not custOpen then custHolder.Visible = false end
+		end)
+	end
+
+	custClose.Activated:Connect(themePopCtrl.close)
+end
+
 ---------------------------------------------------------------- 7. HOME TAB
 do
 	local home = Hub.addPage("Home")
@@ -1499,41 +2140,37 @@ do
 	local banner = UI.round(UI.make("Frame", {
 		Size = UDim2.new(1, 0, 0, 76), BackgroundColor3 = THEME.SURFACE, BorderSizePixel = 0, LayoutOrder = Hub.order,
 	}, home), 10)
-	UI.stroke(banner, THEME.BORDER, 1, 0.25)
-	UI.make("UIGradient", {
-		Color = ColorSequence.new({
-			ColorSequenceKeypoint.new(0, Color3.fromRGB(28, 28, 34)),
-			ColorSequenceKeypoint.new(1, Color3.fromRGB(16, 16, 19)),
-		}),
-		Rotation = 25,
-	}, banner)
+	bindTheme(banner, "BackgroundColor3", "SURFACE")
+	UI.stroke(banner, THEME.BORDER, 1, 0.25, "BORDER")
 
 	local avatar = UI.round(UI.make("ImageLabel", {
 		Size = UDim2.fromOffset(52, 52), Position = UDim2.fromOffset(12, 12), BackgroundColor3 = THEME.BG, BorderSizePixel = 0,
 	}, banner), 26)
-	UI.stroke(avatar, THEME.BORDER_BRIGHT, 1.5, 0.2)
+	bindTheme(avatar, "BackgroundColor3", "BG")
+	UI.stroke(avatar, THEME.BORDER_BRIGHT, 1.5, 0.2, "BORDER_BRIGHT")
 
 	UI.label(player.DisplayName, {
 		Size = UDim2.new(1, -180, 0, 22), Position = UDim2.fromOffset(76, 16),
 		Font = Enum.Font.GothamBold, TextSize = 17, TextTruncate = Enum.TextTruncate.AtEnd,
-	}, banner)
+	}, banner, "TEXT")
 	UI.label("@" .. player.Name, {
 		Size = UDim2.new(1, -180, 0, 16), Position = UDim2.fromOffset(76, 40),
 		Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = THEME.MUTED, TextTruncate = Enum.TextTruncate.AtEnd,
-	}, banner)
+	}, banner, "MUTED")
 
 	local statusPill = UI.round(UI.make("Frame", {
 		Size = UDim2.fromOffset(86, 24), Position = UDim2.new(1, -98, 0.5, -12),
 		BackgroundColor3 = THEME.BG, BorderSizePixel = 0,
 	}, banner), 12)
-	UI.stroke(statusPill, THEME.BORDER, 1, 0.25)
+	bindTheme(statusPill, "BackgroundColor3", "BG")
+	UI.stroke(statusPill, THEME.BORDER, 1, 0.25, "BORDER")
 	local statusDot = UI.round(UI.make("Frame", {
 		Size = UDim2.fromOffset(6, 6), Position = UDim2.fromOffset(10, 9), BackgroundColor3 = THEME.GREEN, BorderSizePixel = 0,
 	}, statusPill), 3)
 	local statusLbl = UI.label("Alive", {
 		Size = UDim2.new(1, -22, 1, 0), Position = UDim2.fromOffset(20, 0),
 		Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.TEXT,
-	}, statusPill)
+	}, statusPill, "TEXT")
 
 	Hub.order += 1
 	local gridFrame = UI.make("Frame", {
@@ -1543,15 +2180,16 @@ do
 
 	local function statTile(titleText, initialVal, tileOrder)
 		local tile = UI.round(UI.make("Frame", { BackgroundColor3 = THEME.SURFACE, BorderSizePixel = 0, LayoutOrder = tileOrder }, gridFrame), 8)
-		UI.stroke(tile, THEME.BORDER, 1, 0.35)
+		bindTheme(tile, "BackgroundColor3", "SURFACE")
+		UI.stroke(tile, THEME.BORDER, 1, 0.35, "BORDER")
 		UI.label(string.upper(titleText), {
 			Size = UDim2.new(1, -20, 0, 14), Position = UDim2.fromOffset(12, 9),
 			Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = THEME.MUTED,
-		}, tile)
+		}, tile, "MUTED")
 		return UI.label(initialVal or "...", {
 			Size = UDim2.new(1, -20, 0, 20), Position = UDim2.fromOffset(12, 26),
 			Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = THEME.TEXT, TextTruncate = Enum.TextTruncate.AtEnd,
-		}, tile)
+		}, tile, "TEXT")
 	end
 
 	local overallTile = statTile("Overall", "Operational", 1)
@@ -1565,7 +2203,7 @@ do
 	UI.label("BigSigma42 smiles upon you!", {
 		Size = UDim2.new(1, 0, 0, 22), Font = Enum.Font.GothamMedium, TextSize = 11,
 		TextColor3 = THEME.MUTED, TextXAlignment = Enum.TextXAlignment.Center, LayoutOrder = Hub.order,
-	}, home)
+	}, home, "MUTED")
 
 	task.spawn(function()
 		local ok, img = pcall(Players.GetUserThumbnailAsync, Players, player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size420x420)
@@ -1834,7 +2472,7 @@ do
 		BackgroundColor3 = THEME.SURFACE, AutoButtonColor = false, BorderSizePixel = 0,
 		Size = UDim2.fromOffset(66, 34), Position = UDim2.fromOffset(0, 1),
 	}, wlRow), 8)
-	UI.animateButton(lobbyPlayersBtn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(lobbyPlayersBtn, THEME.BORDER, 1, 0.3))
+	UI.animateButton(lobbyPlayersBtn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(lobbyPlayersBtn, THEME.BORDER, 1, 0.3, "BORDER"), "SURFACE")
 
 	local wlBox = UI.round(UI.make("TextBox", {
 		Size = UDim2.new(1, -74, 0, 34), Position = UDim2.fromOffset(74, 1),
@@ -1843,14 +2481,16 @@ do
 		TextColor3 = THEME.TEXT, Font = Enum.Font.GothamMedium, TextSize = 12,
 		ClearTextOnFocus = false,
 	}, wlRow), 8)
-	UI.stroke(wlBox, THEME.BORDER, 1, 0.3)
+	bindTheme(wlBox, "BackgroundColor3", "SURFACE")
+	bindTheme(wlBox, "TextColor3", "TEXT")
+	UI.stroke(wlBox, THEME.BORDER, 1, 0.3, "BORDER")
 	UI.make("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, wlBox)
 
 	Hub.order += 1
 	local wlStatusLbl = UI.label("Whitelisted: None", {
 		Size = UDim2.new(1, 0, 0, 22), Font = Enum.Font.GothamMedium, TextSize = 11,
 		TextColor3 = THEME.MUTED, TextTruncate = Enum.TextTruncate.AtEnd, LayoutOrder = Hub.order,
-	}, whitelistSection)
+	}, whitelistSection, "MUTED")
 
 	local function refreshWhitelistLabel()
 		local names = {}
@@ -1972,7 +2612,8 @@ do
 	local inspectorCard = UI.round(UI.make("Frame", {
 		Size = UDim2.new(1, 0, 0, 178), BackgroundColor3 = THEME.SURFACE, BorderSizePixel = 0, LayoutOrder = Hub.order,
 	}, itemsPage), 8)
-	UI.stroke(inspectorCard, THEME.BORDER, 1, 0.3)
+	bindTheme(inspectorCard, "BackgroundColor3", "SURFACE")
+	UI.stroke(inspectorCard, THEME.BORDER, 1, 0.3, "BORDER")
 
 	local itemVp = UI.round(UI.make("ViewportFrame", {
 		Size = UDim2.new(0, 160, 1, -16), Position = UDim2.fromOffset(8, 8),
@@ -1980,7 +2621,8 @@ do
 		Ambient = Color3.fromRGB(175, 180, 195), LightColor = Color3.fromRGB(255, 255, 255),
 		LightDirection = Vector3.new(-1, -1.2, -1),
 	}, inspectorCard), 6)
-	UI.stroke(itemVp, THEME.BORDER, 1, 0.4)
+	bindTheme(itemVp, "BackgroundColor3", "SIDEBAR")
+	UI.stroke(itemVp, THEME.BORDER, 1, 0.4, "BORDER")
 	local itemWorld = UI.make("WorldModel", {}, itemVp)
 	local itemCam = Instance.new("Camera")
 	itemCam.FieldOfView = 50
@@ -1996,25 +2638,25 @@ do
 	local itemNameLbl = UI.label("No item selected", {
 		Size = UDim2.new(1, -188, 0, 22), Position = UDim2.fromOffset(178, 12),
 		Font = Enum.Font.GothamBold, TextSize = 13, TextTruncate = Enum.TextTruncate.AtEnd,
-	}, inspectorCard)
+	}, inspectorCard, "TEXT")
 	local itemDistLbl = UI.label("Folder: " .. CONFIG.ItemsFolder, {
 		Size = UDim2.new(1, -188, 0, 18), Position = UDim2.fromOffset(178, 36),
 		Font = Enum.Font.GothamMedium, TextSize = 11, TextColor3 = THEME.MUTED, TextTruncate = Enum.TextTruncate.AtEnd,
-	}, inspectorCard)
+	}, inspectorCard, "MUTED")
 
 	local prevBtn = UI.round(UI.make("TextButton", {
 		Text = "Prev", Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.TEXT,
 		BackgroundColor3 = THEME.BG, AutoButtonColor = false, BorderSizePixel = 0,
 		Size = UDim2.new(0.5, -98, 0, 32), Position = UDim2.new(0, 178, 1, -42),
 	}, inspectorCard), 6)
-	UI.animateButton(prevBtn, THEME.BG, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(prevBtn, THEME.BORDER, 1, 0.3))
+	UI.animateButton(prevBtn, THEME.BG, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(prevBtn, THEME.BORDER, 1, 0.3, "BORDER"), "BG")
 
 	local nextBtn = UI.round(UI.make("TextButton", {
 		Text = "Next", Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.TEXT,
 		BackgroundColor3 = THEME.BG, AutoButtonColor = false, BorderSizePixel = 0,
 		Size = UDim2.new(0.5, -98, 0, 32), Position = UDim2.new(0.5, 90, 1, -42),
 	}, inspectorCard), 6)
-	UI.animateButton(nextBtn, THEME.BG, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(nextBtn, THEME.BORDER, 1, 0.3))
+	UI.animateButton(nextBtn, THEME.BG, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(nextBtn, THEME.BORDER, 1, 0.3, "BORDER"), "BG")
 
 	local itemClone, itemDist, itemAngle, itemIdx = nil, 5, 0, 1
 	local function showItemAt(delta)
@@ -2243,7 +2885,9 @@ do
 		PlaceholderColor3 = THEME.MUTED, TextColor3 = THEME.TEXT, Font = Enum.Font.Code,
 		TextSize = 12, ClearTextOnFocus = false, LayoutOrder = Hub.order,
 	}, gamePage), 8)
-	UI.stroke(execBox, THEME.BORDER, 1, 0.3)
+	bindTheme(execBox, "BackgroundColor3", "SURFACE")
+	bindTheme(execBox, "TextColor3", "TEXT")
+	UI.stroke(execBox, THEME.BORDER, 1, 0.3, "BORDER")
 	UI.make("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, execBox)
 
 	local execStatusLbl
@@ -2294,7 +2938,8 @@ do
 		TextColor3 = THEME.MUTED, Font = Enum.Font.Code, TextSize = 11, TextEditable = false,
 		ClearTextOnFocus = false, TextTruncate = Enum.TextTruncate.AtEnd, LayoutOrder = Hub.order,
 	}, gamesPage), 8)
-	UI.stroke(linkBox, THEME.BORDER, 1, 0.3)
+	bindTheme(linkBox, "BackgroundColor3", "SURFACE")
+	UI.stroke(linkBox, THEME.BORDER, 1, 0.3, "BORDER")
 	UI.make("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, linkBox)
 
 	Hub.addButton(gamesPage, "Copy Games List Link", "Copy", function(valLabel)
@@ -2317,125 +2962,351 @@ do
 	end
 end
 
----------------------------------------------------------------- 13. DEX / EXPLORER TAB
+---------------------------------------------------------------- 13. FULL DEX TAB (STUDIO EXPLORER + LIVE PROPERTIES)
 do
 	local dexPage = Hub.addPage("Dex")
-	local ROOTS = { workspace, Players, ReplicatedStorage, Lighting, playerGui }
-	local currentNode, selectedNode, searchFilter = nil, nil, ""
+	local SERVICES = {
+		workspace, Players, ReplicatedStorage, Lighting,
+		StarterGui, StarterPack, StarterPlayer, Teams,
+		SoundService, TextChatService, playerGui,
+	}
+
+	local expandedNodes = {}
+	local selectedInst = nil
+	local searchFilter = ""
 
 	Hub.addSection(dexPage, "Explorer")
 	Hub.order += 1
-	local pathBar = UI.round(UI.make("Frame", {
+	local topBar = UI.round(UI.make("Frame", {
 		Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = THEME.SURFACE, BorderSizePixel = 0, LayoutOrder = Hub.order,
 	}, dexPage), 8)
-	UI.stroke(pathBar, THEME.BORDER, 1, 0.3)
+	bindTheme(topBar, "BackgroundColor3", "SURFACE")
+	UI.stroke(topBar, THEME.BORDER, 1, 0.3, "BORDER")
 
-	local backBtn = UI.round(UI.make("TextButton", {
-		Text = "<", Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = THEME.TEXT,
+	local searchBox = UI.round(UI.make("TextBox", {
+		Size = UDim2.new(1, -142, 0, 24), Position = UDim2.fromOffset(6, 5),
+		BackgroundColor3 = THEME.BG, Text = "",
+		PlaceholderText = "Search workspace & services...", PlaceholderColor3 = THEME.MUTED,
+		TextColor3 = THEME.TEXT, Font = Enum.Font.GothamMedium, TextSize = 11,
+		ClearTextOnFocus = false,
+	}, topBar), 5)
+	bindTheme(searchBox, "BackgroundColor3", "BG")
+	bindTheme(searchBox, "TextColor3", "TEXT")
+	UI.make("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, searchBox)
+
+	local collapseAllBtn = UI.round(UI.make("TextButton", {
+		Text = "Collapse", Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = THEME.MUTED,
 		BackgroundColor3 = THEME.BG, AutoButtonColor = false, BorderSizePixel = 0,
-		Size = UDim2.fromOffset(26, 24), Position = UDim2.fromOffset(5, 5),
-	}, pathBar), 6)
-	UI.animateButton(backBtn, THEME.BG, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(backBtn, THEME.BORDER, 1, 0.35))
-
-	local pathLbl = UI.label("Root", {
-		Size = UDim2.new(1, -104, 1, 0), Position = UDim2.fromOffset(38, 0),
-		Font = Enum.Font.Code, TextSize = 11, TextColor3 = THEME.TEXT, TextTruncate = Enum.TextTruncate.AtEnd,
-	}, pathBar)
+		Size = UDim2.fromOffset(62, 24), Position = UDim2.new(1, -130, 0, 5),
+	}, topBar), 5)
+	UI.animateButton(collapseAllBtn, THEME.BG, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(collapseAllBtn, THEME.BORDER, 1, 0.35, "BORDER"), "BG")
 
 	local refreshDexBtn = UI.round(UI.make("TextButton", {
-		Text = "Refresh", Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.MUTED,
+		Text = "Refresh", Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = THEME.TEXT,
 		BackgroundColor3 = THEME.BG, AutoButtonColor = false, BorderSizePixel = 0,
-		Size = UDim2.fromOffset(56, 24), Position = UDim2.new(1, -61, 0, 5),
-	}, pathBar), 6)
-	UI.animateButton(refreshDexBtn, THEME.BG, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(refreshDexBtn, THEME.BORDER, 1, 0.35))
+		Size = UDim2.fromOffset(58, 24), Position = UDim2.new(1, -64, 0, 5),
+	}, topBar), 5)
+	UI.animateButton(refreshDexBtn, THEME.BG, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(refreshDexBtn, THEME.BORDER, 1, 0.35, "BORDER"), "BG")
 
 	Hub.order += 1
-	local searchBox = UI.round(UI.make("TextBox", {
-		Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = THEME.SURFACE, Text = "",
-		PlaceholderText = "Filter by name or class...", PlaceholderColor3 = THEME.MUTED,
-		TextColor3 = THEME.TEXT, Font = Enum.Font.GothamMedium, TextSize = 12,
-		ClearTextOnFocus = false, LayoutOrder = Hub.order,
-	}, dexPage), 8)
-	UI.stroke(searchBox, THEME.BORDER, 1, 0.3)
-	UI.make("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, searchBox)
+	local splitBox = UI.make("Frame", {
+		Size = UDim2.new(1, 0, 0, 294), BackgroundTransparency = 1, LayoutOrder = Hub.order,
+	}, dexPage)
 
-	Hub.order += 1
-	local inspector = UI.round(UI.make("Frame", {
-		Size = UDim2.new(1, 0, 0, 46), BackgroundColor3 = THEME.SURFACE, BorderSizePixel = 0, LayoutOrder = Hub.order,
-	}, dexPage), 8)
-	UI.stroke(inspector, THEME.BORDER_BRIGHT, 1, 0.3)
+	local treePanel = UI.round(UI.make("ScrollingFrame", {
+		Size = UDim2.new(0.54, -3, 1, 0), Position = UDim2.fromOffset(0, 0),
+		BackgroundColor3 = THEME.SIDEBAR, BorderSizePixel = 0, ScrollBarThickness = 3,
+		AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(),
+	}, splitBox), 8)
+	bindTheme(treePanel, "BackgroundColor3", "SIDEBAR")
+	UI.stroke(treePanel, THEME.BORDER, 1, 0.3, "BORDER")
+	UI.make("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, treePanel)
+	UI.make("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }, treePanel)
 
-	local selTitle = UI.label("Select an instance", {
-		Size = UDim2.new(1, -90, 0, 18), Position = UDim2.fromOffset(10, 5),
-		Font = Enum.Font.GothamBold, TextSize = 12, TextTruncate = Enum.TextTruncate.AtEnd,
-	}, inspector)
-	local selSub = UI.label("Click a row to inspect or open", {
-		Size = UDim2.new(1, -90, 0, 14), Position = UDim2.fromOffset(10, 24),
-		Font = Enum.Font.Code, TextSize = 10, TextColor3 = THEME.MUTED, TextTruncate = Enum.TextTruncate.AtEnd,
-	}, inspector)
+	local propPanel = UI.round(UI.make("Frame", {
+		Size = UDim2.new(0.46, -3, 1, 0), Position = UDim2.new(0.54, 3, 0, 0),
+		BackgroundColor3 = THEME.SIDEBAR, BorderSizePixel = 0,
+	}, splitBox), 8)
+	bindTheme(propPanel, "BackgroundColor3", "SIDEBAR")
+	UI.stroke(propPanel, THEME.BORDER, 1, 0.3, "BORDER")
 
-	local delBtn = UI.round(UI.make("TextButton", {
-		Text = "Delete", Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.RED,
-		BackgroundColor3 = THEME.BG, AutoButtonColor = false, BorderSizePixel = 0,
-		Size = UDim2.fromOffset(66, 26), Position = UDim2.new(1, -74, 0.5, -13),
-	}, inspector), 6)
-	UI.animateButton(delBtn, THEME.BG, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS, UI.stroke(delBtn, THEME.BORDER, 1, 0.35))
+	local propHeader = UI.label("PROPERTIES", {
+		Size = UDim2.new(1, -12, 0, 22), Position = UDim2.fromOffset(8, 4),
+		Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = THEME.MUTED,
+	}, propPanel, "MUTED")
 
-	local dexRows = {}
-	local function updateInspector(inst)
-		selectedNode = inst
-		if not inst or not inst.Parent then
-			selTitle.Text = "Select an instance"
-			selSub.Text = "Click a row to inspect or open"
-			return
-		end
-		selTitle.Text = inst.Name .. "  (" .. inst.ClassName .. ")"
-		selSub.Text = inst:GetFullName()
+	local propPath = UI.label("Click any instance in Explorer", {
+		Size = UDim2.new(1, -12, 0, 14), Position = UDim2.fromOffset(8, 22),
+		Font = Enum.Font.Code, TextSize = 9, TextColor3 = THEME.TEXT, TextTruncate = Enum.TextTruncate.AtEnd,
+	}, propPanel, "TEXT")
+
+	local actRow = UI.make("Frame", {
+		Size = UDim2.new(1, -12, 0, 22), Position = UDim2.fromOffset(6, 40), BackgroundTransparency = 1,
+	}, propPanel)
+
+	local tpToBtn = UI.round(UI.make("TextButton", {
+		Text = "TP To", Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = THEME.GREEN,
+		BackgroundColor3 = THEME.SURFACE, AutoButtonColor = false, BorderSizePixel = 0,
+		Size = UDim2.new(0.34, -2, 1, 0), Position = UDim2.fromScale(0, 0),
+	}, actRow), 5)
+	UI.animateButton(tpToBtn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS)
+
+	local cloneInstBtn = UI.round(UI.make("TextButton", {
+		Text = "Clone", Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = THEME.TEXT,
+		BackgroundColor3 = THEME.SURFACE, AutoButtonColor = false, BorderSizePixel = 0,
+		Size = UDim2.new(0.33, -2, 1, 0), Position = UDim2.new(0.34, 2, 0, 0),
+	}, actRow), 5)
+	UI.animateButton(cloneInstBtn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS)
+
+	local delInstBtn = UI.round(UI.make("TextButton", {
+		Text = "Delete", Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = THEME.RED,
+		BackgroundColor3 = THEME.SURFACE, AutoButtonColor = false, BorderSizePixel = 0,
+		Size = UDim2.new(0.33, 0, 1, 0), Position = UDim2.new(0.67, 2, 0, 0),
+	}, actRow), 5)
+	UI.animateButton(delInstBtn, THEME.SURFACE, THEME.SURFACE_HOVER, THEME.SURFACE_PRESS)
+
+	local propScroll = UI.make("ScrollingFrame", {
+		Size = UDim2.new(1, -8, 1, -70), Position = UDim2.fromOffset(4, 66),
+		BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 2,
+		AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(),
+	}, propPanel)
+	UI.make("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, propScroll)
+
+	local COMMON_PROPS = {
+		"Name", "ClassName", "Parent", "Archivable",
+		"Value", "Text", "Visible", "Enabled", "Active",
+		"Transparency", "Anchored", "CanCollide", "Massless", "Material",
+		"Color", "BrickColor", "Size", "Position", "Orientation",
+		"Health", "MaxHealth", "WalkSpeed", "JumpPower", "HipHeight",
+		"Brightness", "Range", "Volume", "Playing", "SoundId",
+	}
+
+	local function parseAndApplyProperty(inst, propName, rawText)
+		local ok, curVal = pcall(function() return inst[propName] end)
+		if not ok then return end
+		local t = typeof(curVal)
+		pcall(function()
+			if t == "string" then
+				inst[propName] = rawText
+			elseif t == "number" then
+				local n = tonumber(rawText)
+				if n then inst[propName] = n end
+			elseif t == "boolean" then
+				local l = string.lower(rawText)
+				inst[propName] = (l == "true" or l == "1" or l == "yes")
+			elseif t == "Vector3" then
+				local x, y, z = rawText:match("([%-%d%.]+)%s*,%s*([%-%d%.]+)%s*,%s*([%-%d%.]+)")
+				if x and y and z then inst[propName] = Vector3.new(tonumber(x), tonumber(y), tonumber(z)) end
+			elseif t == "Color3" then
+				local r, g, b = rawText:match("([%d%.]+)%s*,%s*([%d%.]+)%s*,%s*([%d%.]+)")
+				if r and g and b then inst[propName] = Color3.fromRGB(tonumber(r), tonumber(g), tonumber(b)) end
+			end
+		end)
 	end
 
-	local function rebuildDex()
-		for _, r in ipairs(dexRows) do r:Destroy() end
-		table.clear(dexRows)
-		pathLbl.Text = currentNode and currentNode:GetFullName() or "Root Services"
-		local list = currentNode and currentNode:GetChildren() or ROOTS
-		local q = string.lower(searchFilter)
+	local function formatPropValue(val)
+		local t = typeof(val)
+		if t == "Vector3" then
+			return string.format("%.1f, %.1f, %.1f", val.X, val.Y, val.Z)
+		elseif t == "Color3" then
+			return string.format("%d, %d, %d", math.floor(val.R * 255), math.floor(val.G * 255), math.floor(val.B * 255))
+		elseif t == "number" then
+			return string.format("%.3g", val)
+		elseif t == "Instance" then
+			return val.Name
+		end
+		return tostring(val)
+	end
 
-		local shownCount = 0
-		for _, child in ipairs(list) do
-			local match = (q == "")
-				or string.find(string.lower(child.Name), q, 1, true)
-				or string.find(string.lower(child.ClassName), q, 1, true)
-			if match then
-				shownCount += 1
-				if shownCount > 80 then break end
-				local childCount = #child:GetChildren()
-				local rightStr = childCount > 0 and string.format("%s (%d) >", child.ClassName, childCount) or child.ClassName
-				local _, rowBtn = Hub.addButton(dexPage, child.Name, rightStr, function()
-					updateInspector(child)
-					if #child:GetChildren() > 0 then currentNode = child rebuildDex() end
-				end)
-				table.insert(dexRows, rowBtn)
+	local rebuildDexTree
+
+	local function rebuildProperties(inst)
+		for _, c in ipairs(propScroll:GetChildren()) do
+			if c:IsA("Frame") then c:Destroy() end
+		end
+		selectedInst = inst
+		if not inst or not inst.Parent then
+			propHeader.Text = "PROPERTIES"
+			propPath.Text = "Click any instance in Explorer"
+			return
+		end
+		propHeader.Text = string.upper(inst.ClassName)
+		propPath.Text = inst:GetFullName()
+
+		local pOrder = 0
+		for _, pName in ipairs(COMMON_PROPS) do
+			local ok, val = pcall(function() return inst[pName] end)
+			if ok and val ~= nil then
+				pOrder += 1
+				local row = UI.round(UI.make("Frame", {
+					Size = UDim2.new(1, 0, 0, 22), BackgroundColor3 = THEME.SURFACE, BorderSizePixel = 0, LayoutOrder = pOrder,
+				}, propScroll), 4)
+
+				UI.label(pName, {
+					Size = UDim2.new(0.46, -4, 1, 0), Position = UDim2.fromOffset(6, 0),
+					Font = Enum.Font.GothamMedium, TextSize = 10, TextColor3 = THEME.MUTED, TextTruncate = Enum.TextTruncate.AtEnd,
+				}, row)
+
+				local readOnly = (pName == "ClassName" or pName == "Parent")
+				local valBox = UI.make("TextBox", {
+					Size = UDim2.new(0.54, -4, 1, 0), Position = UDim2.new(0.46, 2, 0, 0),
+					BackgroundTransparency = 1, Text = formatPropValue(val),
+					TextColor3 = readOnly and THEME.MUTED or THEME.TEXT,
+					Font = Enum.Font.Code, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
+					TextEditable = not readOnly, ClearTextOnFocus = false, TextTruncate = Enum.TextTruncate.AtEnd,
+				}, row)
+
+				if not readOnly then
+					valBox.FocusLost:Connect(function()
+						parseAndApplyProperty(inst, pName, valBox.Text)
+						local _, updated = pcall(function() return inst[pName] end)
+						if updated ~= nil then valBox.Text = formatPropValue(updated) end
+						if pName == "Name" and rebuildDexTree then rebuildDexTree() end
+					end)
+				end
 			end
 		end
 	end
 
-	backBtn.Activated:Connect(function()
-		if currentNode then
-			local parent = currentNode.Parent
-			currentNode = (parent and parent ~= game) and parent or nil
-			rebuildDex()
+	local function getClassBadge(inst)
+		if inst:IsA("Folder") then return "[F]", THEME.AMBER
+		elseif inst:IsA("Model") then return "[M]", Color3.fromRGB(90, 210, 240)
+		elseif inst:IsA("BasePart") then return "[P]", THEME.TEXT
+		elseif inst:IsA("Script") or inst:IsA("LocalScript") or inst:IsA("ModuleScript") then return "[S]", THEME.GREEN
+		elseif inst:IsA("ValueBase") then return "[#]", THEME.AMBER
+		end
+		return "[•]", THEME.MUTED
+	end
+
+	rebuildDexTree = function()
+		for _, c in ipairs(treePanel:GetChildren()) do
+			if c:IsA("Frame") then c:Destroy() end
+		end
+
+		local q = string.lower(string.match(searchFilter or "", "^%s*(.-)%s*$"))
+		local rowCount = 0
+		local MAX_ROWS = 140
+
+		local function addTreeNode(inst, depth)
+			if rowCount >= MAX_ROWS or not inst or not inst.Parent then return end
+			local children = inst:GetChildren()
+			local hasKids = #children > 0
+			local isExp = expandedNodes[inst] == true
+			local badgeText, badgeColor = getClassBadge(inst)
+			local isSelected = (selectedInst == inst)
+
+			rowCount += 1
+			local row = UI.round(UI.make("Frame", {
+				Size = UDim2.new(1, 0, 0, 22),
+				BackgroundColor3 = isSelected and THEME.SURFACE_PRESS or THEME.SURFACE,
+				BorderSizePixel = 0,
+				LayoutOrder = rowCount,
+			}, treePanel), 4)
+
+			local indent = depth * 10
+			local arrowBtn = UI.make("TextButton", {
+				Size = UDim2.fromOffset(16, 22), Position = UDim2.fromOffset(indent, 0),
+				BackgroundTransparency = 1, Text = hasKids and (isExp and "v" or ">") or "",
+				Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = THEME.MUTED,
+			}, row)
+
+			UI.label(badgeText, {
+				Size = UDim2.fromOffset(22, 22), Position = UDim2.fromOffset(indent + 15, 0),
+				Font = Enum.Font.Code, TextSize = 10, TextColor3 = badgeColor,
+			}, row)
+
+			local nameBtn = UI.make("TextButton", {
+				Size = UDim2.new(1, -(indent + 38), 1, 0), Position = UDim2.fromOffset(indent + 37, 0),
+				BackgroundTransparency = 1, Text = inst.Name,
+				Font = isSelected and Enum.Font.GothamBold or Enum.Font.GothamMedium,
+				TextSize = 11, TextColor3 = isSelected and THEME.ACCENT or THEME.TEXT,
+				TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+			}, row)
+
+			arrowBtn.Activated:Connect(function()
+				if hasKids then
+					expandedNodes[inst] = not expandedNodes[inst]
+					rebuildDexTree()
+				end
+			end)
+
+			nameBtn.Activated:Connect(function()
+				rebuildProperties(inst)
+				if hasKids and not expandedNodes[inst] then
+					expandedNodes[inst] = true
+				end
+				rebuildDexTree()
+			end)
+
+			if hasKids and isExp then
+				table.sort(children, function(a, b)
+					local aDir = a:IsA("Folder") or a:IsA("Model")
+					local bDir = b:IsA("Folder") or b:IsA("Model")
+					if aDir ~= bDir then return aDir end
+					return string.lower(a.Name) < string.lower(b.Name)
+				end)
+				for _, child in ipairs(children) do
+					addTreeNode(child, depth + 1)
+				end
+			end
+		end
+
+		if q ~= "" then
+			for _, svc in ipairs(SERVICES) do
+				for _, desc in ipairs(svc:GetDescendants()) do
+					if rowCount >= MAX_ROWS then break end
+					if string.find(string.lower(desc.Name), q, 1, true) or string.find(string.lower(desc.ClassName), q, 1, true) then
+						addTreeNode(desc, 0)
+					end
+				end
+			end
+		else
+			for _, svc in ipairs(SERVICES) do
+				addTreeNode(svc, 0)
+			end
+		end
+	end
+
+	searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+		searchFilter = searchBox.Text
+		rebuildDexTree()
+	end)
+	refreshDexBtn.Activated:Connect(function()
+		rebuildDexTree()
+		if selectedInst then rebuildProperties(selectedInst) end
+	end)
+	collapseAllBtn.Activated:Connect(function()
+		table.clear(expandedNodes)
+		rebuildDexTree()
+	end)
+
+	tpToBtn.Activated:Connect(function()
+		if not selectedInst or not selectedInst.Parent then return end
+		local anchor = Utils.findAnchor(selectedInst)
+		local char = player.Character
+		if anchor and char then
+			char:PivotTo(CFrame.new(anchor.Position + Vector3.new(0, 4, 0)) * char:GetPivot().Rotation)
 		end
 	end)
-	refreshDexBtn.Activated:Connect(rebuildDex)
-	searchBox:GetPropertyChangedSignal("Text"):Connect(function() searchFilter = searchBox.Text rebuildDex() end)
-	delBtn.Activated:Connect(function()
-		if selectedNode and selectedNode ~= workspace and selectedNode ~= Players and selectedNode.Parent then
-			pcall(function() selectedNode:Destroy() end)
-			updateInspector(nil)
-			rebuildDex()
+
+	cloneInstBtn.Activated:Connect(function()
+		if not selectedInst or not selectedInst.Parent then return end
+		pcall(function()
+			local copy = selectedInst:Clone()
+			if copy then copy.Parent = selectedInst.Parent end
+		end)
+		rebuildDexTree()
+	end)
+
+	delInstBtn.Activated:Connect(function()
+		if selectedInst and selectedInst ~= workspace and selectedInst ~= Players and selectedInst.Parent then
+			pcall(function() selectedInst:Destroy() end)
+			rebuildProperties(nil)
+			rebuildDexTree()
 		end
 	end)
-	rebuildDex()
+
+	rebuildDexTree()
 end
 
 ---------------------------------------------------------------- 14. CUSTOM CURSOR SYSTEM
@@ -2503,6 +3374,8 @@ do
 		for _, bar in ipairs(crossBars) do bar.BackgroundColor3 = col end
 	end
 
+	CursorCtrl.refresh()
+
 	RunService.RenderStepped:Connect(function()
 		if not State.customCursorOn then return end
 		local pos = UserInputService:GetMouseLocation()
@@ -2514,21 +3387,23 @@ end
 do
 	local settingsPage = Hub.addPage("Settings", true)
 	Hub.addSection(settingsPage, "3D Preview & Interface")
-	Hub.addToggle(settingsPage, "3D Preview", true, function(on)
+	Hub.addToggle(settingsPage, "3D Preview", State.preview3DEnabled, function(on)
 		State.preview3DEnabled = on
 		if not on then espCtrl.setVisible(false) espCtrl.clear() end
 		return State.preview3DEnabled
 	end, false)
 
 	local corners = { "Top Left", "Top Right", "Bottom Left", "Bottom Right" }
-	Hub.addCycle(settingsPage, "3D Preview Corner", corners, function(chosen) espCtrl.setCorner(chosen) end)
+	Hub.addCycle(settingsPage, "3D Preview Corner", corners, function(chosen) espCtrl.setCorner(chosen) end, State.previewCorner)
 
 	Hub.addCycle(settingsPage, "Menu Size", { "Normal", "Compact" }, function(chosen)
+		State.menuSizeName = chosen
 		Hub.sizeChoice = chosen == "Normal" and 1 or 0.82
 		Hub.setOpen(true)
-	end)
+	end, State.menuSizeName)
 
-	Hub.addKeybind(settingsPage, "Toggle Menu Key", "+ / =", function(key, btn)
+	local initKeyText = (State.toggleMenuKey == Enum.KeyCode.Equals) and "+ / =" or State.toggleMenuKey.Name
+	Hub.addKeybind(settingsPage, "Toggle Menu Key", initKeyText, function(key, btn)
 		if not key then
 			State.toggleMenuKey = Enum.KeyCode.Equals
 			btn.Text = "+ / ="
@@ -2538,8 +3413,27 @@ do
 		end
 	end)
 
+	Hub.addButton(settingsPage, "Customize Menu Colors", "Customize", function()
+		themePopCtrl.open()
+	end)
+
+	Hub.addButton(
+		settingsPage,
+		Persistence.supported and "Save All Settings (Cross-Game)" or "Save Settings (Session Only)",
+		Persistence.supported and "Save" or "N/A",
+		function(valLabel)
+			local ok, msg = Persistence.save()
+			valLabel.Text = ok and "Saved ✓" or msg
+			valLabel.TextColor3 = ok and THEME.GREEN or THEME.AMBER
+			task.delay(1.5, function()
+				valLabel.Text = Persistence.supported and "Save" or "N/A"
+				UI.tween(valLabel, 0.2, { TextColor3 = THEME.MUTED })
+			end)
+		end
+	)
+
 	Hub.addSection(settingsPage, "Custom Cursor")
-	Hub.addToggle(settingsPage, "Custom Cursor", false, function(on)
+	Hub.addToggle(settingsPage, "Custom Cursor", State.customCursorOn, function(on)
 		State.customCursorOn = on
 		CursorCtrl.refresh()
 		return State.customCursorOn
@@ -2548,20 +3442,18 @@ do
 	Hub.addCycle(settingsPage, "Cursor Style", { "Small Dot", "Mouse Arrow", "Crosshair", "Ring" }, function(chosen)
 		State.cursorStyle = chosen
 		CursorCtrl.refresh()
-	end)
+	end, State.cursorStyle)
 
-	local CURSOR_COLORS = {
-		{ "White", Color3.fromRGB(238, 238, 242) },
-		{ "Red", Color3.fromRGB(235, 95, 105) },
-		{ "Green", Color3.fromRGB(95, 220, 140) },
-		{ "Cyan", Color3.fromRGB(90, 210, 240) },
-		{ "Blue", Color3.fromRGB(100, 150, 250) },
-		{ "Amber", Color3.fromRGB(240, 190, 85) },
-		{ "Purple", Color3.fromRGB(185, 120, 245) },
-		{ "Pink", Color3.fromRGB(245, 125, 195) },
-	}
 	local colorIdx = 1
-	Hub.addButton(settingsPage, "Cursor Color", CURSOR_COLORS[1][1], function(valLabel)
+	local curColorName = CURSOR_COLORS[1][1]
+	for i, pair in ipairs(CURSOR_COLORS) do
+		if pair[2] == State.cursorColor then
+			colorIdx = i
+			curColorName = pair[1]
+			break
+		end
+	end
+	local cursorColLbl = Hub.addButton(settingsPage, "Cursor Color", curColorName, function(valLabel)
 		colorIdx = (colorIdx % #CURSOR_COLORS) + 1
 		local pair = CURSOR_COLORS[colorIdx]
 		State.cursorColor = pair[2]
@@ -2569,6 +3461,7 @@ do
 		valLabel.TextColor3 = pair[2]
 		CursorCtrl.refresh()
 	end)
+	cursorColLbl.TextColor3 = State.cursorColor
 end
 
 Hub.showPage("Home")
